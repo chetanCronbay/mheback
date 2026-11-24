@@ -31,3 +31,5 @@ logs/
 # *.psd
 # *.eps
 # *.pdf
+# Django file cache (OTPs, throttling)
+django_cache/

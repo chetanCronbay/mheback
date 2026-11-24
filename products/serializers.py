@@ -1,11 +1,22 @@
+import json
+import re
+from urllib.parse import urlsplit
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from django.db import transaction
+from django.utils import timezone
+
 import django_filters
 from rest_framework import serializers
 
 from products.filters import CustomDateRangeFilter, CustomPeriodFilter
+from products.locations import with_main_cities
 from users.models import Vendor
 from .models import (
     Category, Subcategory, Product, ProductImage,
-    Cart, Wishlist, Quote, Rental, DocumentDownload
+    Cart, Wishlist, Quote, Rental, DocumentDownload,
+    Location,
 )
 
 class ProductSearchSerializer(serializers.ModelSerializer):
@@ -17,7 +28,119 @@ class ProductSearchSerializer(serializers.ModelSerializer):
         model = Product
         fields = ['id', 'name']
 
-class CategorySerializer(serializers.ModelSerializer):
+# Hosts of local development servers, which only speak plain http
+_LOCAL_HOSTS = {'localhost', '127.0.0.1', '0.0.0.0', '::1'}
+
+
+def force_https(url):
+    """Media URLs are served over https in production (behind an HTTPS proxy, Django sees http).
+    Local development servers only speak http, so their URLs are left unchanged."""
+    if not url or not url.startswith('http://'):
+        return url
+    if (urlsplit(url).hostname or '') in _LOCAL_HOSTS:
+        return url
+    return 'https://' + url[len('http://'):]
+
+
+# Customers may copy as many teammates as they need. This is only a safety ceiling: the forms
+# accept anonymous submissions and every address is emailed from our Google Workspace account,
+# so one form must not be able to mass-mail (which would get the account, and its OTP mails, blocked).
+MAX_ADDITIONAL_EMAILS = 50
+
+
+def clean_additional_emails(value, exclude=None):
+    """Teammate emails on a quote/rental form: valid, unique addresses (up to the MAX_ADDITIONAL_EMAILS
+    safety ceiling), not counting `exclude` (the customer's own email, which already gets the emails).
+    A list, or text with several addresses separated by commas, semicolons or spaces."""
+    if value in (None, ''):
+        return []
+    if isinstance(value, str):
+        value = re.split(r'[,;\s]+', value)
+    if not isinstance(value, list):
+        raise serializers.ValidationError('Additional emails must be a list of email addresses.')
+    exclude = (exclude or '').strip().lower()
+    emails = []
+    for email in (part.lower() for item in value for part in re.split(r'[,;\s]+', str(item or '')) if part):
+        if email == exclude:
+            continue
+        try:
+            validate_email(email)
+        except DjangoValidationError:
+            raise serializers.ValidationError(f'"{email}" is not a valid email address.')
+        if email not in emails:
+            emails.append(email)
+    if len(emails) > MAX_ADDITIONAL_EMAILS:
+        raise serializers.ValidationError(f'You can copy at most {MAX_ADDITIONAL_EMAILS} teammates on one request.')
+    return emails
+
+
+class AdditionalEmailsMixin:
+    """`additional_emails` on quote/rental serializers: validated, without the customer's own email."""
+
+    def validate_additional_emails(self, value):
+        primary = getattr(self, 'initial_data', {}).get('email') or getattr(self.instance, 'email', None)
+        return clean_additional_emails(value, exclude=primary)
+
+    def validate_viewed_documents(self, value):
+        """The product's brochure/offer the customer opened, as reported by the website."""
+        if value in (None, ''):
+            return []
+        if not isinstance(value, list):
+            raise serializers.ValidationError('viewed_documents must be a list such as ["brochure", "offer"].')
+        return [kind for kind in ('brochure', 'offer') if kind in value]
+
+
+def clean_faqs(value):
+    """FAQs for category/subcategory pages: a list of {"question", "answer"} with both filled."""
+    if value in (None, ''):
+        return []
+    if not isinstance(value, list):
+        raise serializers.ValidationError('FAQs must be a list of {"question", "answer"} items.')
+    faqs = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise serializers.ValidationError('Each FAQ must have a "question" and an "answer".')
+        question = str(item.get('question') or '').strip()
+        answer = str(item.get('answer') or '').strip()
+        if question and answer:
+            faqs.append({'question': question, 'answer': answer})
+    if len(faqs) > 50:
+        raise serializers.ValidationError('A page can have at most 50 FAQs.')
+    return faqs
+
+
+_SCRIPT_TAG = re.compile(r'^\s*<script[^>]*>|</script>\s*$', re.IGNORECASE)
+
+
+def clean_json_ld(value):
+    """Custom JSON-LD pasted by an admin (with or without <script> tags).
+
+    Returns it as formatted JSON, or None when empty (the page then generates it).
+    """
+    text = _SCRIPT_TAG.sub('', (value or '').strip()).strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise serializers.ValidationError(f'Not valid JSON: {exc}')
+    if not isinstance(data, (dict, list)):
+        raise serializers.ValidationError('Schema must be a JSON object or a list of objects.')
+    return json.dumps(data, indent=2, ensure_ascii=False)
+
+
+class PageSchemaFieldsMixin:
+    def validate_category_schema(self, value):
+        return clean_json_ld(value)
+
+    def validate_breadcrumb_schema(self, value):
+        return clean_json_ld(value)
+
+    def validate_faq_schema(self, value):
+        return clean_json_ld(value)
+
+
+class CategorySerializer(PageSchemaFieldsMixin, serializers.ModelSerializer):
     subcategories = serializers.SerializerMethodField()
     product_count = serializers.SerializerMethodField()
     
@@ -38,7 +161,7 @@ class CategorySerializer(serializers.ModelSerializer):
         if request:
             url = request.build_absolute_uri(url)
 
-        return url.replace('http://', 'https://')
+        return force_https(url)
 
     def get_cat_banner(self, obj):
         request = self.context.get('request')
@@ -50,7 +173,10 @@ class CategorySerializer(serializers.ModelSerializer):
         if request:
             url = request.build_absolute_uri(url)
 
-        return url.replace('http://', 'https://')
+        return force_https(url)
+
+    def validate_faqs(self, value):
+        return clean_faqs(value)
 
     def get_subcategories(self, obj):
         return SubcategorySerializer(
@@ -63,7 +189,7 @@ class CategorySerializer(serializers.ModelSerializer):
         return obj.products.count()
     
 
-class SubcategorySerializer(serializers.ModelSerializer):
+class SubcategorySerializer(PageSchemaFieldsMixin, serializers.ModelSerializer):
     category_name = serializers.CharField(source='category.name', read_only=True)
     
     sub_image = serializers.SerializerMethodField()
@@ -75,6 +201,9 @@ class SubcategorySerializer(serializers.ModelSerializer):
         model = Subcategory
         fields = '__all__'
 
+    def validate_faqs(self, value):
+        return clean_faqs(value)
+
     def get_sub_image(self, obj):
         request = self.context.get('request')
         try:
@@ -85,7 +214,7 @@ class SubcategorySerializer(serializers.ModelSerializer):
         if request:
             url = request.build_absolute_uri(url)
 
-        return url.replace('http://', 'https://')
+        return force_https(url)
 
     def get_sub_banner(self, obj):
         request = self.context.get('request')
@@ -97,7 +226,7 @@ class SubcategorySerializer(serializers.ModelSerializer):
         if request:
             url = request.build_absolute_uri(url)
 
-        return url.replace('http://', 'https://')
+        return force_https(url)
 
     def get_product_count(self, obj):
         return obj.products.count()
@@ -124,7 +253,7 @@ class ProductImageSerializer(serializers.ModelSerializer):
             full_url = url
 
         # 🚨 FORCE HTTPS
-        return full_url.replace('http://', 'https://')
+        return force_https(full_url)
 
     def get_is_video(self, obj):
         try:
@@ -139,19 +268,184 @@ class ProductImageSerializer(serializers.ModelSerializer):
             return True
         return False
 
+class LocationSerializer(serializers.ModelSerializer):
+    """Full location, used by the admin Locations page and city search.
+
+    Sub-cities are edited on their main city: `sub_city_ids` replaces them with existing
+    cities, `new_sub_cities` adds cities by name (created in the main city's state when
+    they aren't in the list yet). One level only, and a city has one main city.
+    """
+    product_count = serializers.IntegerField(read_only=True, required=False)
+    slug = serializers.SlugField(max_length=140, required=False, allow_blank=True)
+    parent = serializers.SerializerMethodField()
+    sub_cities = serializers.SerializerMethodField()
+    sub_city_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), write_only=True, required=False,
+    )
+    new_sub_cities = serializers.ListField(
+        child=serializers.CharField(max_length=120, allow_blank=True), write_only=True, required=False,
+    )
+
+    class Meta:
+        model = Location
+        fields = [
+            'id', 'name', 'slug', 'state',
+            'is_active', 'sort_order', 'product_count', 'latitude', 'longitude',
+            'aliases', 'parent', 'sub_cities', 'sub_city_ids', 'new_sub_cities', 'created_at', 'updated_at',
+        ]
+        # Map position, used by "Use my location" (nearest cities)
+        extra_kwargs = {
+            'latitude': {'min_value': -90, 'max_value': 90},
+            'longitude': {'min_value': -180, 'max_value': 180},
+        }
+
+    def get_parent(self, obj):
+        main = obj.parent
+        return {'id': main.id, 'name': main.name, 'slug': main.slug, 'is_active': main.is_active} if main else None
+
+    def get_sub_cities(self, obj):
+        return [
+            {'id': c.id, 'name': c.name, 'slug': c.slug, 'state': c.state, 'is_active': c.is_active,
+             'has_map_location': c.latitude is not None and c.longitude is not None}
+            for c in obj.sub_cities.all()
+        ]
+
+    def validate_slug(self, value):
+        value = (value or '').strip().lower()
+        if value and Location.objects.filter(slug=value).exclude(pk=getattr(self.instance, 'pk', None)).exists():
+            raise serializers.ValidationError("A location with this slug already exists.")
+        return value
+
+    def validate(self, attrs):
+        replace_ids, names = attrs.pop('sub_city_ids', None), attrs.pop('new_sub_cities', None)
+        if replace_ids is None and names is None:
+            return attrs
+        city = self.instance
+        if city is not None and city.parent_id and (replace_ids or names):
+            raise serializers.ValidationError({'sub_city_ids': (
+                f"{city.name} is a sub-city of {city.parent.name}, so it can't have sub-cities."
+            )})
+
+        # Typed names that are already cities in this state are attached, the rest created
+        state = attrs.get('state', city.state if city else '')
+        add_ids, create_names, seen = [], [], set()
+        for name in (n.strip() for n in names or []):
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            existing = Location.objects.filter(name__iexact=name, state__iexact=state).first()
+            if existing:
+                add_ids.append(existing.id)
+            else:
+                create_names.append(name)
+
+        ids = set(replace_ids or []) | set(add_ids)
+        cities = {c.id: c for c in Location.objects.filter(id__in=ids)}
+        if len(cities) != len(ids):
+            raise serializers.ValidationError({'sub_city_ids': "One or more cities do not exist."})
+        with_own_sub_cities = set(Location.objects.filter(parent_id__in=ids).values_list('parent_id', flat=True))
+        for sub in cities.values():
+            if city is not None and sub.id == city.id:
+                message = "A city can't be its own sub-city."
+            elif sub.parent_id and (city is None or sub.parent_id != city.id):
+                message = f"{sub.name} is already a sub-city of {sub.parent.name}. Remove it there first."
+            elif sub.id in with_own_sub_cities:
+                message = f"{sub.name} has its own sub-cities, so it can't be a sub-city."
+            else:
+                continue
+            raise serializers.ValidationError({'sub_city_ids': message})
+
+        attrs['_sub_cities'] = (None if replace_ids is None else list(ids), add_ids, create_names)
+        return attrs
+
+    def create(self, validated_data):
+        plan = validated_data.pop('_sub_cities', None)
+        with transaction.atomic():
+            city = super().create(validated_data)
+            self._save_sub_cities(city, plan)
+        return city
+
+    def update(self, instance, validated_data):
+        plan = validated_data.pop('_sub_cities', None)
+        with transaction.atomic():
+            city = super().update(instance, validated_data)
+            self._save_sub_cities(city, plan)
+        return city
+
+    @staticmethod
+    def _save_sub_cities(city, plan):
+        if plan is None:
+            return
+        replace_ids, add_ids, create_names = plan
+        now = timezone.now()
+        if replace_ids is not None:
+            Location.objects.filter(parent=city).exclude(id__in=replace_ids).update(parent=None, updated_at=now)
+        Location.objects.filter(id__in=(replace_ids or []) + add_ids).exclude(parent=city).update(parent=city, updated_at=now)
+        for name in create_names:
+            Location.objects.create(name=name, state=city.state, parent=city)
+
+
+class LocationMiniSerializer(serializers.ModelSerializer):
+    """Compact location, nested in products and listing-page city lists.
+
+    `parent` is the main city of a sub-city ({id, name, slug}: Tambaram -> Chennai),
+    null for other cities and when the main city is switched off.
+    """
+    parent = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Location
+        fields = ['id', 'name', 'slug', 'state', 'parent']
+
+    def get_parent(self, obj):
+        main = obj.parent
+        return {'id': main.id, 'name': main.name, 'slug': main.slug} if main and main.is_active else None
+
+
 class ProductSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source='category.name', read_only=True)
     subcategory_name = serializers.CharField(source='subcategory.name', read_only=True)
-    user_name = serializers.CharField(source='user.vendor.first.brand', read_only=True)
+    user_name = serializers.SerializerMethodField()
     user_image = serializers.ImageField(source='user.profile_photo', read_only=True)
     user_description = serializers.CharField(source='user.description', read_only=True)
     images = ProductImageSerializer(many=True, read_only=True)
     brochure = serializers.FileField(required=False, allow_null=True)
     average_rating = serializers.SerializerMethodField()
+    review_count = serializers.SerializerMethodField()
+    locations = LocationMiniSerializer(many=True, read_only=True)
+    # Write-only city ids. Multipart sends repeated keys (location_ids=1&location_ids=2).
+    # Key absent -> locations unchanged; a single blank value -> clear all.
+    location_ids = serializers.ListField(
+        child=serializers.CharField(allow_blank=True), write_only=True, required=False,
+    )
 
     class Meta:
         model = Product
         fields = '__all__'  # or add 'average_rating' if you use explicit fields
+
+    def validate_location_ids(self, value):
+        try:
+            ids = {int(v) for v in value if str(v).strip()}
+        except (TypeError, ValueError):
+            raise serializers.ValidationError("Location ids must be integers.")
+        locations = list(Location.objects.filter(id__in=ids))
+        if len(locations) != len(ids):
+            raise serializers.ValidationError("One or more locations do not exist.")
+        return with_main_cities(locations)
+
+    def create(self, validated_data):
+        locations = validated_data.pop('location_ids', None)
+        instance = super().create(validated_data)
+        if locations is not None:
+            instance.locations.set(locations)
+        return instance
+
+    def update(self, instance, validated_data):
+        locations = validated_data.pop('location_ids', None)
+        instance = super().update(instance, validated_data)
+        if locations is not None:
+            instance.locations.set(locations)
+        return instance
 
     def validate_price(self, value):
         if value < 0:
@@ -160,7 +454,16 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def get_average_rating(self, obj):
         return obj.get_average_rating()
-        
+
+    def get_review_count(self, obj):
+        # Uses prefetch_related('reviews') when present.
+        return len(obj.reviews.all())
+
+    def get_user_name(self, obj):
+        # Same as user.vendor.first().brand, but uses prefetch_related('user__vendor') when present.
+        vendor = min(obj.user.vendor.all(), key=lambda v: v.pk, default=None)
+        return vendor.brand if vendor else None
+
     def to_representation(self, instance):
         """
         Override to_representation to ensure file URLs are only returned
@@ -260,7 +563,7 @@ class VendorDetailsSerializer(serializers.ModelSerializer):
             'vendor_company_name', 'vendor_company_email', 'vendor_company_phone'
         ]
 
-class QuoteSerializer(serializers.ModelSerializer):
+class QuoteSerializer(AdditionalEmailsMixin, serializers.ModelSerializer):
     product_details = ProductSerializer(source='product', read_only=True)
     user_name = serializers.CharField(source='user.username', read_only=True)
     # ADDED: This field will now contain all the detailed vendor information
@@ -290,7 +593,7 @@ class QuoteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Invalid content in message")
         return value
 
-class RentalSerializer(serializers.ModelSerializer):
+class RentalSerializer(AdditionalEmailsMixin, serializers.ModelSerializer):
     product_details = ProductSerializer(source='product', read_only=True)
     user_name = serializers.CharField(source='user.username', read_only=True)
     # ADDED: This field will now contain all the detailed vendor information

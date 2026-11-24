@@ -5,6 +5,7 @@ Apply Rules: Use type hints throughout the codebase for better AI comprehension.
 """
 from typing import Optional
 from django.db import models
+from util.fields import OptimizedImageField
 from django.contrib.auth.models import AbstractUser, PermissionsMixin
 from .managers import UserManager  # import your custom manager
 from django.core.validators import MinValueValidator, MaxValueValidator
@@ -51,7 +52,7 @@ class Role(models.Model):
 
 class UserBanner(models.Model):
     user = models.ForeignKey('User', on_delete=models.CASCADE, related_name='user_banner')
-    image = models.ImageField(upload_to=user_banner_directory_path)
+    image = OptimizedImageField(upload_to=user_banner_directory_path)
 
     def __str__(self):
         return f"Image for {self.user.username}"
@@ -86,7 +87,7 @@ class User(AbstractUser, PermissionsMixin):
         null=True,
         help_text="User's physical address"
     )
-    profile_photo = models.ImageField(
+    profile_photo = OptimizedImageField(
         upload_to=user_profile_directory_path, 
         blank=True, 
         null=True,
@@ -231,7 +232,7 @@ class ContactForm(models.Model):
 
 class ReviewImages(models.Model):
     review = models.ForeignKey('Reviews', on_delete=models.DO_NOTHING, related_name='review_images')
-    image = models.ImageField(upload_to=review_image_path)
+    image = OptimizedImageField(upload_to=review_image_path)
 
     def __str__(self):
         return f"Image for {self.review}"

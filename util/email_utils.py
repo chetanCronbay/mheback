@@ -4,6 +4,7 @@ Apply Rules: Implement email templates with proper HTML and plain text versions.
 Apply Rules: Use Django signals for automated email notifications.
 Apply Rules: Test email delivery in staging environments.
 """
+import re
 from typing import List, Dict, Any, Optional
 from django.core.mail import send_mail, EmailMultiAlternatives
 from django.template.loader import render_to_string
@@ -37,10 +38,14 @@ class EmailService:
         context: Dict[str, Any],
         subject: str,
         to_emails: List[str],
-        from_email: Optional[str] = None
+        from_email: Optional[str] = None,
+        cc_emails: Optional[List[str]] = None,
+        attachments: Optional[List[tuple]] = None,
+        reply_to: Optional[List[str]] = None,
     ) -> bool:
         """
         Send email using HTML template with automatic plain text fallback.
+        `attachments`: (filename, content bytes, mimetype) tuples.
         """
         try:
             from_email = from_email or settings.DEFAULT_FROM_EMAIL
@@ -56,14 +61,18 @@ class EmailService:
                 subject=subject,
                 body=text_content,
                 from_email=from_email,
-                to=to_emails
+                to=to_emails,
+                cc=list(cc_emails or []),
+                reply_to=list(reply_to or []),
             )
             msg.attach_alternative(html_content, "text/html")
-            
+            for filename, content, mimetype in attachments or []:
+                msg.attach(filename, content, mimetype)
+
             result = msg.send()
             
             if result:
-                logger.info(f"Email sent successfully: {subject} to {to_emails}")
+                logger.info(f"Email sent successfully: {subject} to {to_emails}" + (f" cc {cc_emails}" if cc_emails else ""))
             else:
                 logger.error(f"Failed to send email: {subject} to {to_emails}")
                 
@@ -109,7 +118,9 @@ class EmailService:
             'website_url': MHE_WEBSITE_URL,
             'logo_url': MHE_LOGO_URL,
             'current_date': timezone.now().strftime("%Y"),
-            
+            'sales_email': settings.SALES_EMAIL,
+            'sales_phone': settings.SALES_PHONE,
+
             # --- SAFE VARIABLES for templates ---
             'customer_name': instance.full_name, 
             'product_name': display_product_name,
@@ -147,17 +158,14 @@ class EmailService:
             address_key = "Company Address:"
             if address_key in raw_message:
                 try:
-                    # Find the start of "Company Address:"
+                    # The quote form sends "<message>\n\n---\nCompany Address: <address>". The address is
+                    # the rest of that line; the message is the text around it, without the "---" separator.
                     start_index = raw_message.find(address_key)
-                    
-                    # Extract everything after the key, strip leading/trailing whitespace
-                    address_part = raw_message[start_index + len(address_key):].strip()
-                    company_address = address_part.split('\n')[0].strip() # Take the first line as address
-                    
-                    # Remove the Company Address line from the remaining message
-                    cleaned_message = raw_message[:start_index].rstrip() + raw_message[start_index + len(address_key) + len(address_part):].lstrip()
-                    cleaned_message = cleaned_message.strip()
-                    
+                    address_line, _, after = raw_message[start_index + len(address_key):].partition('\n')
+                    company_address = address_line.strip()
+                    before = re.sub(r'\s*-{3,}\s*$', '', raw_message[:start_index])
+                    cleaned_message = f"{before.strip()}\n{after.strip()}".strip()
+
                 except Exception as e:
                     logger.warning(f"Failed to parse company address from quote ID {instance.id}: {e}")
                     # If parsing fails, use the raw message but address is N/A
@@ -201,7 +209,6 @@ class EmailService:
                     
                     # Remove the Company Name line from the notes
                     # This regex replacement handles both start-of-string and mid-string placement.
-                    import re
                     cleaned_notes = re.sub(r'Company Name:\s*.+?(?:\n|$)', '', cleaned_notes, flags=re.IGNORECASE).strip()
                     
                 except Exception as e:
@@ -228,6 +235,52 @@ class EmailService:
             
         return context
 
+    @staticmethod
+    def _team_emails(enquiry) -> List[str]:
+        """Teammates the customer asked to keep informed (quote/rental `additional_emails`)."""
+        return [email for email in (getattr(enquiry, 'additional_emails', None) or []) if email]
+
+    @staticmethod
+    def _quotation_attachments(enquiry, context: Dict[str, Any], for_customer: bool = False) -> List[tuple]:
+        """The quotation PDF (customer, vendor and admin emails) plus, for the customer only,
+        the product brochure/offer they opened. Adds what's attached to `context` for the template.
+
+        Never blocks the email: if the PDF can't be built it goes out without it.
+        """
+        from products.quotation_pdf import (
+            build_quotation_pdf, document_attachments, is_generic_lead, quotation_filename,
+        )
+
+        attachments: List[tuple] = []
+        if not is_generic_lead(enquiry):
+            try:
+                # Built once per request and reused by its three emails
+                if getattr(enquiry, '_quotation_pdf', None) is None:
+                    enquiry._quotation_pdf = build_quotation_pdf(enquiry)
+                attachments.append((quotation_filename(enquiry), enquiry._quotation_pdf, 'application/pdf'))
+                context['quotation_filename'] = quotation_filename(enquiry)
+            except Exception as e:
+                logger.error(f"Failed to build the quotation PDF for {type(enquiry).__name__} {enquiry.id}: {e}")
+
+        if for_customer:
+            try:
+                documents, labels, links = document_attachments(enquiry)
+            except Exception as e:
+                logger.error(f"Failed to attach brochure/offer for {type(enquiry).__name__} {enquiry.id}: {e}")
+                documents, labels, links = [], [], []
+            attachments += documents
+            context['attached_documents'] = labels
+            context['document_links'] = links
+        return attachments
+
+    @staticmethod
+    def _letter_context(context: Dict[str, Any]) -> Dict[str, Any]:
+        """Customer and vendor emails are short letters: the attached quotation PDF carries the details.
+        Without one (general vendor leads, or the PDF couldn't be built) the letter shows them itself."""
+        context['pdf_count'] = 1 if context.get('quotation_filename') else 0
+        context['show_details'] = not context['pdf_count']
+        return context
+
     # --- QUOTE EMAILS (Methods remain the same) ---
     @staticmethod
     def send_quote_confirmation(quote) -> bool:
@@ -241,11 +294,14 @@ class EmailService:
                 logger.warning(f"Skipping quote confirmation: No email found for quote ID {quote.id}")
                 return False
 
+            attachments = EmailService._quotation_attachments(quote, context, for_customer=True)
             return EmailService.send_template_email(
                 template_name='quote_customer_confirmation',
-                context=context,
+                context=EmailService._letter_context(context),
                 subject=subject,
-                to_emails=[recipient_email]
+                to_emails=[recipient_email],
+                cc_emails=EmailService._team_emails(quote),
+                attachments=attachments,
             )
         except Exception as e:
             logger.error(f"Failed to send quote confirmation: {str(e)}")
@@ -263,12 +319,15 @@ class EmailService:
                  return False
 
             subject = f"Action Required: New Quote Request for {context['product_name']}"
-            
+
+            attachments = EmailService._quotation_attachments(quote, context)
             return EmailService.send_template_email(
                 template_name='quote_vendor_notification',
-                context=context,
+                context=EmailService._letter_context(context),
                 subject=subject,
-                to_emails=[vendor_email]
+                to_emails=[vendor_email],
+                attachments=attachments,
+                reply_to=[settings.SALES_EMAIL],
             )
         except Exception as e:
             logger.error(f"Failed to send quote to vendor: {str(e)}")
@@ -287,7 +346,8 @@ class EmailService:
                 template_name='quote_admin_notification',
                 context=context,
                 subject=subject,
-                to_emails=admin_emails
+                to_emails=admin_emails,
+                attachments=EmailService._quotation_attachments(quote, context),
             )
         except Exception as e:
             logger.error(f"Failed to send quote admin notification: {str(e)}")
@@ -307,7 +367,8 @@ class EmailService:
                 template_name=f'quote_status_{status_change}',
                 context=context,
                 subject=subject,
-                to_emails=[recipient_email]
+                to_emails=[recipient_email],
+                cc_emails=EmailService._team_emails(quote),
             )
         except Exception as e:
             logger.error(f"Failed to send quote status update ({status_change}): {str(e)}")
@@ -326,11 +387,14 @@ class EmailService:
                 logger.warning(f"Skipping rental confirmation: No email found for rental ID {rental.id}")
                 return False
 
+            attachments = EmailService._quotation_attachments(rental, context, for_customer=True)
             return EmailService.send_template_email(
                 template_name='rental_customer_confirmation',
-                context=context,
+                context=EmailService._letter_context(context),
                 subject=subject,
-                to_emails=[recipient_email]
+                to_emails=[recipient_email],
+                cc_emails=EmailService._team_emails(rental),
+                attachments=attachments,
             )
         except Exception as e:
             logger.error(f"Failed to send rental confirmation: {str(e)}")
@@ -348,12 +412,15 @@ class EmailService:
                  return False
 
             subject = f"Action Required: New Rental Request for {context['product_name']}"
-            
+
+            attachments = EmailService._quotation_attachments(rental, context)
             return EmailService.send_template_email(
                 template_name='rental_vendor_notification',
-                context=context,
+                context=EmailService._letter_context(context),
                 subject=subject,
-                to_emails=[vendor_email]
+                to_emails=[vendor_email],
+                attachments=attachments,
+                reply_to=[settings.SALES_EMAIL],
             )
         except Exception as e:
             logger.error(f"Failed to send rental to vendor: {str(e)}")
@@ -372,7 +439,8 @@ class EmailService:
                 template_name='rental_admin_notification',
                 context=context,
                 subject=subject,
-                to_emails=admin_emails
+                to_emails=admin_emails,
+                attachments=EmailService._quotation_attachments(rental, context),
             )
         except Exception as e:
             logger.error(f"Failed to send rental admin notification: {str(e)}")
@@ -392,8 +460,144 @@ class EmailService:
                 template_name=f'rental_status_{status_change}',
                 context=context,
                 subject=subject,
-                to_emails=[recipient_email]
+                to_emails=[recipient_email],
+                cc_emails=EmailService._team_emails(rental),
             )
         except Exception as e:
             logger.error(f"Failed to send rental status update ({status_change}): {str(e)}")
             return False
+    # --- OFFLINE ENQUIRIES (products/offline_enquiries.py): several items logged by an admin at once ---
+    @staticmethod
+    def send_offline_enquiry_emails(refs: List[tuple], message: str = "") -> None:
+        """Email an offline enquiry's items, given as [("quote" | "rental", id), ...] in the order entered.
+
+        One item gets exactly the website's three emails. Several get one email to the customer
+        listing them all, one per vendor with only that vendor's items (a single item: the website's
+        vendor email), and one ALERT to the admins listing everything. Each carries the quotation
+        PDFs of its items (none for generic vendor leads).
+        """
+        from products.models import Quote, Rental
+
+        models = {'quote': Quote, 'rental': Rental}
+        enquiries = []
+        for kind, pk in refs:
+            enquiry = models[kind].objects.select_related('product__user', 'logged_by').filter(pk=pk).first()
+            if enquiry:
+                enquiries.append(enquiry)
+        if not enquiries:
+            return
+
+        def is_rental(enquiry) -> bool:
+            return isinstance(enquiry, Rental)
+
+        if len(enquiries) == 1:
+            enquiry = enquiries[0]
+            kind = 'rental' if is_rental(enquiry) else 'quote'
+            getattr(EmailService, f'send_{kind}_confirmation')(enquiry)
+            getattr(EmailService, f'send_{kind}_to_vendor')(enquiry)
+            getattr(EmailService, f'send_{kind}_admin_notification')(enquiry)
+            return
+
+        items = [EmailService._offline_item(enquiry, is_rental(enquiry)) for enquiry in enquiries]
+        first = items[0]['context']['full_details']
+        logged_by = enquiries[0].logged_by
+        context = {
+            'logo_url': MHE_LOGO_URL,
+            'website_url': MHE_WEBSITE_URL,
+            'current_date': timezone.now().strftime("%Y"),
+            'sales_email': settings.SALES_EMAIL,
+            'sales_phone': settings.SALES_PHONE,
+            'customer_name': first['Customer_Name'],
+            'customer': {
+                'name': first['Customer_Name'],
+                'email': enquiries[0].email or 'N/A',
+                'phone': first['Phone'],
+                'company': first['Company_Name'],
+                'address': first['Company_Address'],
+                'submitted_on': first['Submitted_On'],
+            },
+            'source': enquiries[0].get_source_display(),
+            'logged_by': (logged_by.get_full_name() or logged_by.username) if logged_by else 'N/A',
+            'message': message,
+            'enquiry_ref': str(enquiries[0].enquiry_group or '')[:8].upper(),
+        }
+
+        def attachments_of(selected):
+            return [attachment for item in selected for attachment in item['attachments']]
+
+        def files_of(selected):
+            return [{'product': item['product_name'], 'filename': item['quotation_filename']}
+                    for item in selected if item['quotation_filename']]
+
+        def letter(selected):
+            """Customer/vendor letters: the quotation PDFs carry the details; items without one
+            (general vendor leads, or a PDF that couldn't be built) put the details in the email."""
+            files = files_of(selected)
+            return {'items': selected, 'quotation_files': files, 'pdf_count': len(files),
+                    'show_details': len(files) < len(selected)}
+
+        # Customer: everything they asked for
+        if enquiries[0].email:
+            EmailService.send_template_email(
+                template_name='offline_enquiry_customer',
+                context={**context, **letter(items)},
+                subject=f"Confirmation: Your Enquiry for {len(items)} Items - MHE Bazar",
+                to_emails=[enquiries[0].email],
+                attachments=attachments_of(items),
+            )
+        else:
+            logger.warning("Offline enquiry %s: no customer email, so no confirmation", context['enquiry_ref'])
+
+        # Each vendor: only their own items
+        by_vendor: Dict[str, List[dict]] = {}
+        for item in items:
+            by_vendor.setdefault(item['vendor_email'], []).append(item)
+        for vendor_email, vendor_items in by_vendor.items():
+            if vendor_email == 'N/A':
+                logger.warning("Offline enquiry %s: no vendor email for %s", context['enquiry_ref'],
+                               ", ".join(item['product_name'] for item in vendor_items))
+                continue
+            if len(vendor_items) == 1:
+                enquiry = vendor_items[0]['enquiry']
+                getattr(EmailService, f"send_{'rental' if is_rental(enquiry) else 'quote'}_to_vendor")(enquiry)
+                continue
+            EmailService.send_template_email(
+                template_name='offline_enquiry_vendor',
+                context={**context, **letter(vendor_items),
+                         'vendor_company_name': vendor_items[0]['vendor_company_name']},
+                subject=f"Action Required: New Enquiry for {len(vendor_items)} of Your Products",
+                to_emails=[vendor_email],
+                attachments=attachments_of(vendor_items),
+                reply_to=[settings.SALES_EMAIL],
+            )
+
+        # Admins: the whole enquiry
+        admin = settings.ADMIN_EMAIL
+        EmailService.send_template_email(
+            template_name='offline_enquiry_admin',
+            context={**context, 'items': items, 'quotation_files': files_of(items), 'show_vendor_email': True},
+            subject=f"ALERT: New Offline Enquiry - {len(items)} Items - {context['customer']['name']}",
+            to_emails=[admin] if isinstance(admin, str) else list(admin),
+            attachments=attachments_of(items),
+        )
+
+    @staticmethod
+    def _offline_item(enquiry, rental: bool) -> Dict[str, Any]:
+        """One row of a multi-item offline enquiry email, with its quotation PDF."""
+        context = EmailService._build_enquiry_context(enquiry, 'rental' if rental else 'quote')
+        attachments = EmailService._quotation_attachments(enquiry, context)
+        return {
+            'enquiry': enquiry,
+            'context': context,
+            'attachments': attachments,
+            'quotation_filename': context.get('quotation_filename'),
+            'type': 'Rental' if rental else 'Quote',
+            'is_generic': context['is_generic'],
+            'product_name': enquiry.product.name,
+            'product_url': context['product_url'],
+            'vendor_company_name': context['vendor_company_name'],
+            'vendor_email': context['vendor_email'],
+            'quantity': enquiry.quantity,
+            'start_date': context['full_details'].get('Start_Date') if rental else None,
+            'end_date': context['full_details'].get('End_Date') if rental else None,
+        }

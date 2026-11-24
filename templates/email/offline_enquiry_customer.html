@@ -1,0 +1,10 @@
+{% extends "email/_customer_letter.html" %}
+{# The customer's confirmation of an offline enquiry with several items (each item's quotation PDF carries its details) #}
+{% block title %}Confirmation: Your Enquiry for {{ items|length }} Items{% endblock %}
+{% block request_summary %}We have registered your request for <strong>{{ items|length }} items</strong> and shared it with each vendor.{% endblock %}
+{% block quotation_label %}quotation{{ pdf_count|pluralize }}{% endblock %}
+{% block enquiry_details %}
+{% include "email/_offline_enquiry_items.html" %}
+{% if message %}<p style="margin: 0 0 16px;"><strong>Your requirements:</strong> <span style="white-space: pre-wrap;">{{ message }}</span></p>{% endif %}
+{% endblock %}
+{% block next_steps %}Each vendor will review your requirements and contact you within 1-2 business days.{% endblock %}

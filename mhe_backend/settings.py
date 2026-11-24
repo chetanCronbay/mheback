@@ -219,8 +219,13 @@ if os.getenv('DATABASE_URL'):
 
 CACHES = {
     'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'unique-snowflake', # This can be any unique string
+        # Shared by all gunicorn workers. LocMemCache is per worker process, so an OTP saved by one
+        # worker was "not found" when another worker handled the verify request.
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': os.path.join(BASE_DIR, 'django_cache'),
+        # The default (300) makes Django delete a random third of the files whenever it is
+        # reached, which can delete OTPs that are still valid.
+        'OPTIONS': {'MAX_ENTRIES': 10000},
     }
 }
 # Password validation
@@ -258,6 +263,17 @@ STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 # Media files (user uploads)
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
+
+# Serve /media/ from Django until the web server or a CDN serves it. Independent of DEBUG,
+# so production can turn DEBUG off without breaking images (set SERVE_MEDIA=true there).
+SERVE_MEDIA = os.getenv('SERVE_MEDIA', str(DEBUG)).strip().lower() in ('1', 'true', 'yes')
+# Browser/CDN cache time for media files (uploads get unique names, so URLs don't change content)
+MEDIA_CACHE_SECONDS = int(os.getenv('MEDIA_CACHE_SECONDS', 60 * 60 * 24 * 30))
+
+# Uploaded images (util/images.py): rejected above these limits, saved at most this wide/tall
+IMAGE_UPLOAD_MAX_BYTES = 15 * 1024 * 1024
+IMAGE_MAX_PIXELS = 50_000_000
+IMAGE_MAX_DIMENSION = 2560
 
 # In production, use cloud storage for media files for scalability and persistence
 if ENVIRONMENT == 'production':
@@ -400,6 +416,9 @@ EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD')
 
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'contact@mhebazar.com')
 ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', 'contact@mhebazar.com')
+# Sales contact in the signature of the quote/rental letters; vendors' replies go here
+SALES_EMAIL = os.getenv('SALES_EMAIL', 'sales.1@mhebazar.com')
+SALES_PHONE = os.getenv('SALES_PHONE', '+91 73059 50939')
 CONTACT_RECEIVER_EMAIL = os.getenv('CONTACT_RECEIVER_EMAIL', 'contact@mhebazar.com') # Added this line
 
 

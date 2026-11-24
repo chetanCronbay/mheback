@@ -24,6 +24,9 @@ def handle_quote_created(sender, instance, created, **kwargs):
     username = instance.user.username if instance.user else 'Anonymous'
     
     if created:
+        if getattr(instance, '_skip_notifications', False):
+            return  # an offline enquiry: its items are emailed together (products/offline_enquiries.py)
+
         # 1. Send confirmation email to customer (Uses email from form)
         try:
             EmailService.send_quote_confirmation(instance)
@@ -73,6 +76,9 @@ def handle_rental_created(sender, instance, created, **kwargs):
     username = instance.user.username if instance.user else 'Anonymous'
     
     if created:
+        if getattr(instance, '_skip_notifications', False):
+            return  # an offline enquiry: its items are emailed together (products/offline_enquiries.py)
+
         # 1. Send confirmation email to customer (Uses email from form)
         try:
             EmailService.send_rental_confirmation(instance)

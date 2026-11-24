@@ -61,6 +61,7 @@ from rest_framework.response import Response
 
 import os
 import json
+import logging
 from datetime import datetime
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
@@ -69,9 +70,17 @@ from rest_framework.response import Response
 
 EMAIL_REGEX = r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
 
-OTP_TTL = 300          # 5 minutes
-OTP_ATTEMPTS_TTL = 300 # lock attempts window
+OTP_TTL = 600          # 10 minutes (some company mail servers deliver a few minutes late)
+OTP_ATTEMPTS_TTL = 600 # lock attempts window
 MAX_OTP_ATTEMPTS = 5
+
+logger = logging.getLogger(__name__)
+
+
+def _otp_email(value):
+    """OTP cache keys use the trimmed, lower-cased email, so "Name@Company.com " and
+    "name@company.com" share one OTP."""
+    return str(value or "").strip().lower()
 
 @csrf_exempt
 def sendotp(request):
@@ -83,7 +92,7 @@ def sendotp(request):
 
     try:
         data = json.loads(request.body)
-        email = data.get("email")
+        email = _otp_email(data.get("email"))
     except json.JSONDecodeError:
         email = None
 
@@ -92,7 +101,7 @@ def sendotp(request):
 
     if not re.match(EMAIL_REGEX, email):
         return JsonResponse({"success": False, "message": "Enter a valid email address"})
-    if User.objects.filter(email=email).exists():
+    if User.objects.filter(email__iexact=email).exists():
         return JsonResponse({
             "success": False,
             "message": "Email already exists. Please login."
@@ -105,8 +114,13 @@ def sendotp(request):
     
     
 
-    otp = str(random.randint(100000, 999999))
-    cache.set(f"otp_{email}", otp, 300)
+    # "Resend" while the OTP is still valid sends the same code again, so the code from either
+    # email works. A new code gets a fresh set of attempts.
+    otp = cache.get(f"otp_{email}")
+    if not otp:
+        otp = str(random.randint(100000, 999999))
+        cache.delete(f"otp_attempts_{email}")
+    cache.set(f"otp_{email}", otp, OTP_TTL)
 
     logo_url = "https://www.mhebazar.in/mhe-logo.png"
     subject = "Your MHE Bazar One-Time Password (OTP)"
@@ -120,7 +134,7 @@ def sendotp(request):
       <img src="{logo_url}" alt="MHE Bazar" width="140" />
     </div>
     <h2 style="color:#111;">Verify your email address</h2>
-    <p style="color:#555;">Use the OTP below to complete verification. This OTP is valid for 5 minutes.</p>
+    <p style="color:#555;">Use the OTP below to complete verification. This OTP is valid for 10 minutes.</p>
     <div style="font-size:28px;font-weight:bold;letter-spacing:6px;color:#1f7a3f;margin:20px 0;">
       {otp}
     </div>
@@ -134,12 +148,19 @@ def sendotp(request):
 
     email_msg = EmailMultiAlternatives(
         subject=subject,
-        body=f"Your OTP is {otp}. It expires in 5 minutes.",
+        body=f"Your OTP is {otp}. It expires in 10 minutes.",
         from_email=settings.DEFAULT_FROM_EMAIL,
         to=[email],
     )
     email_msg.attach_alternative(html_content, "text/html")
-    email_msg.send()
+    try:
+        email_msg.send()
+    except Exception:
+        logger.exception("Sending the signup OTP email to %s failed", email)
+        return JsonResponse({
+            "success": False,
+            "message": "We couldn't send the OTP email. Please try again in a few minutes."
+        }, status=503)
 
     return JsonResponse({
         "success": True,
@@ -155,8 +176,8 @@ def verifyotp(request):
 
     try:
         data = json.loads(request.body)
-        email = data.get("email")
-        otp_input = data.get("otp")
+        email = _otp_email(data.get("email"))
+        otp_input = str(data.get("otp") or "").strip()
     except json.JSONDecodeError:
         return JsonResponse({"success": False, "message": "Invalid request"})
 
@@ -189,11 +210,14 @@ def verifyotp(request):
             "message": "OTP verified successfully"
         })
 
-    # ❌ Wrong OTP
-    cache.incr(f"otp_attempts_{email}")
+    # ❌ Wrong OTP (set, not incr: incr raises when the counter doesn't exist yet)
+    attempts += 1
+    cache.set(f"otp_attempts_{email}", attempts, OTP_ATTEMPTS_TTL)
+    attempts_left = MAX_OTP_ATTEMPTS - attempts
     return JsonResponse({
         "success": False,
-        "message": "Invalid OTP"
+        "message": f"Invalid OTP. {attempts_left} attempt(s) left." if attempts_left > 0
+        else "Too many failed attempts. Please resend OTP."
     })
 
 
@@ -461,7 +485,7 @@ class ForgotPasswordRequestView(APIView):
     permission_classes = []
 
     def post(self, request):
-        email = request.data.get("email")
+        email = _otp_email(request.data.get("email"))
         if not email:
             return Response({"error": "Email is required"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -496,8 +520,8 @@ class ResetPasswordView(APIView):
     permission_classes = []
 
     def post(self, request):
-        email = request.data.get("email")
-        otp = request.data.get("otp")  # Get OTP from request
+        email = _otp_email(request.data.get("email"))
+        otp = str(request.data.get("otp") or "").strip()  # Get OTP from request
         new_password = request.data.get("new_password")
 
         if not all([email, otp, new_password]):

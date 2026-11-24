@@ -1,0 +1,11 @@
+{# What a quote/rental email carries: the quotation PDF and, for the customer, the product brochure/offer they opened #}
+{% if quotation_filename or attached_documents or document_links %}
+<div style="background-color: #f1f8ec; padding: 15px; border-left: 5px solid #5CA131; margin-top: 25px; border-radius: 5px;">
+    <h4 style="margin: 0 0 8px; color: #3F7A1F;">Attached to this email</h4>
+    <ul style="margin: 0; padding-left: 18px;">
+        {% if quotation_filename %}<li>Quotation (PDF): <strong>{{ quotation_filename }}</strong></li>{% endif %}
+        {% for label in attached_documents %}<li>The product {{ label|lower }} you viewed</li>{% endfor %}
+        {% for link in document_links %}<li>The product {{ link.label|lower }} you viewed (too large to attach): <a href="{{ link.url }}" style="color: #007bff;">download it here</a></li>{% endfor %}
+    </ul>
+</div>
+{% endif %}

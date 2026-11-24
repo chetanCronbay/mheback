@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ALERT: New Offline Enquiry - {{ items|length }} Items</title>
+    <style>
+        body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+        table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+        img { -ms-interpolation-mode: bicubic; }
+        body { margin: 0; padding: 0; font-family: Arial, sans-serif; line-height: 1.6; color: #333; background-color: #f4f4f4; }
+        .container { max-width: 600px; margin: 0 auto; padding: 0 10px; }
+        .header { background-color: #dc3545; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
+        .logo { background-color: white; padding: 5px; border-radius: 5px; }
+        .content { padding: 20px; background-color: #ffffff; border-radius: 0 0 8px 8px; border: 1px solid #ddd; border-top: none; }
+        .details-table { width: 100%; border-collapse: collapse; margin: 10px 0 20px 0; border: 1px solid #e0e0e0; }
+        .details-table th, .details-table td { padding: 10px 12px; text-align: left; font-size: 14px; border: 1px solid #f0f0f0; }
+        .details-table th { background-color: #f8f8f8; width: 35%; font-weight: bold; color: #333; }
+        .message-box { background-color: #fff3cd; padding: 15px; border-left: 5px solid #ffc107; margin-top: 25px; border-radius: 5px; }
+        .footer { margin-top: 30px; padding-top: 20px; border-top: 1px solid #ddd; font-size: 12px; color: #666; text-align: center; }
+        @media only screen and (max-width: 600px) {
+            .container { padding: 0; }
+        }
+    </style>
+</head>
+<body>
+    <center>
+        <div class="container">
+            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
+                <tr>
+                    <td align="center" style="padding: 10px 0;">
+                        <div class="header">
+                            <img src="{{ logo_url }}" alt="MHE Bazar Logo" class="logo" style="height: 40px; margin-bottom: 10px; display: block; border: 0;">
+                            <h1 style="font-size: 26px; margin: 0;">ADMIN ALERT: New Offline Enquiry</h1>
+                            <p style="margin: 5px 0 0; font-size: 14px;">{{ items|length }} items &middot; via {{ source }} &middot; logged by {{ logged_by }}</p>
+                        </div>
+                    </td>
+                </tr>
+                <tr>
+                    <td class="content">
+                        <h3 style="margin-top: 0; color: #007bff; border-bottom: 2px solid #dc3545; padding-bottom: 5px;">Items:</h3>
+                        {% include "email/_offline_enquiry_items.html" %}
+
+                        <h3 style="margin-top: 30px; color: #007bff; border-bottom: 2px solid #dc3545; padding-bottom: 5px;">Customer:</h3>
+                        <table class="details-table" role="presentation" cellspacing="0" cellpadding="0" border="0">
+                            <tr><th>Customer Name</th><td>{{ customer.name }}</td></tr>
+                            <tr><th>Email</th><td>{{ customer.email }}</td></tr>
+                            <tr><th>Mobile No.</th><td><a href="tel:{{ customer.phone }}" style="color: #333; text-decoration: none;"><strong>{{ customer.phone }}</strong></a></td></tr>
+                            <tr><th>Company Name</th><td>{{ customer.company }}</td></tr>
+                            <tr><th>Location (Address)</th><td>{{ customer.address }}</td></tr>
+                            <tr><th>Source</th><td>{{ source }} (logged by {{ logged_by }})</td></tr>
+                            <tr><th>Request Date</th><td>{{ customer.submitted_on }}</td></tr>
+                        </table>
+
+                        {% include "email/_offline_enquiry_attachments.html" %}
+
+                        {% if message %}
+                        <div class="message-box">
+                            <h4 style="margin-top: 0; color: #ffc107;">Customer Requirements:</h4>
+                            <p style="white-space: pre-wrap; margin-bottom: 0;">{{ message }}</p>
+                        </div>
+                        {% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <td>
+                        <div class="footer">
+                            <p>&copy; {{ current_date }} MHE Bazar. Enquiry Ref: {{ enquiry_ref }}</p>
+                            <p>This is an automated service message. Please do not reply directly to this email.</p>
+                        </div>
+                    </td>
+                </tr>
+            </table>
+        </div>
+    </center>
+</body>
+</html>

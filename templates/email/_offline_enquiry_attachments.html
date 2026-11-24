@@ -1,0 +1,9 @@
+{# The quotation PDFs attached to a multi-item offline enquiry email: `quotation_files` [{product, filename}] #}
+{% if quotation_files %}
+<div style="background-color: #f1f8ec; padding: 15px; border-left: 5px solid #5CA131; margin-top: 25px; border-radius: 5px;">
+    <h4 style="margin: 0 0 8px; color: #3F7A1F;">Attached to this email</h4>
+    <ul style="margin: 0; padding-left: 18px;">
+        {% for file in quotation_files %}<li>Quotation (PDF) for {{ file.product }}: <strong>{{ file.filename }}</strong></li>{% endfor %}
+    </ul>
+</div>
+{% endif %}

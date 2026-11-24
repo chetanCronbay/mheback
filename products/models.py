@@ -6,9 +6,12 @@ Apply Rules: Use database indexes for frequently queried fields.
 """
 from typing import Optional, Dict, Any
 from django.db import models
+from util.fields import OptimizedImageField
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.utils import timezone
+from django.utils.text import slugify
 from decimal import Decimal
 import logging
 
@@ -26,14 +29,26 @@ def product_image_upload_path(instance, filename):
 def product_brochure_upload_path(instance, filename):
     return f'products/{instance.id}/brochure/{filename}'
 
+def location_image_upload_path(instance, filename):
+    # Only migration 0023 uses this now (Location.image was removed in 0029); keep it so that migration loads.
+    return f'locations/{instance.slug or slugify(instance.name)}/{filename}'
+
 class Category(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, null=True)
     meta_title = models.CharField(max_length=255, blank=True, null=True)
     meta_description = models.TextField(blank=True, null=True)
-    cat_image = models.ImageField(upload_to=category_image_upload_path, blank=True, null=True)
-    cat_banner = models.ImageField(upload_to=category_image_upload_path, blank=True, null=True)
+    cat_image = OptimizedImageField(upload_to=category_image_upload_path, blank=True, null=True)
+    cat_banner = OptimizedImageField(upload_to=category_image_upload_path, blank=True, null=True)
     product_details = models.JSONField(blank=True, null=True)
+    # Page content shown below the products on the category page: plain text or HTML
+    body_content = models.TextField(blank=True, null=True)
+    # [{"question": "...", "answer": "..."}], shown after the body content and as FAQPage schema
+    faqs = models.JSONField(default=list, blank=True)
+    # Custom JSON-LD for the category page; empty = generated automatically
+    category_schema = models.TextField(blank=True, null=True)
+    breadcrumb_schema = models.TextField(blank=True, null=True)
+    faq_schema = models.TextField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -43,11 +58,98 @@ class Subcategory(models.Model):
     description = models.TextField(blank=True, null=True)
     meta_title = models.CharField(max_length=255, blank=True, null=True)
     meta_description = models.TextField(blank=True, null=True)
-    sub_image = models.ImageField(upload_to=subcategory_image_upload_path, blank=True, null=True)
-    sub_banner = models.ImageField(upload_to=subcategory_image_upload_path, blank=True, null=True)
+    sub_image = OptimizedImageField(upload_to=subcategory_image_upload_path, blank=True, null=True)
+    sub_banner = OptimizedImageField(upload_to=subcategory_image_upload_path, blank=True, null=True)
     product_details = models.JSONField(blank=True, null=True)
+    # Page content shown below the products on the subcategory page: plain text or HTML
+    body_content = models.TextField(blank=True, null=True)
+    # [{"question": "...", "answer": "..."}], shown after the body content and as FAQPage schema
+    faqs = models.JSONField(default=list, blank=True)
+    # Custom JSON-LD for the subcategory page; empty = generated automatically
+    category_schema = models.TextField(blank=True, null=True)
+    breadcrumb_schema = models.TextField(blank=True, null=True)
+    faq_schema = models.TextField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class LocationManager(models.Manager):
+    def get_queryset(self):
+        # Cities are shown with their main city ("Tambaram, Chennai"); joining it here also
+        # covers product.locations and prefetch_related('locations') without extra queries.
+        return super().get_queryset().select_related('parent')
+
+
+class Location(models.Model):
+    """A city that products can be listed in (e.g. Chennai, Pune).
+
+    Indian cities and towns come preloaded (migration 0027, from GeoNames), so the
+    admin and vendors only search and pick; admins can still add more.
+    Cities are set per product (Product.locations); category and subcategory
+    pages list the cities of the products they contain (/forklift/chennai).
+    The slug is the public identity used in those URLs and the frontend cookie,
+    so it is generated once and never changed on rename.
+
+    The preloaded cities were inserted biggest first, so id order lists the big
+    cities first (search, "popular cities"); cities added later come after them.
+
+    A city can have sub-cities (areas or nearby towns, e.g. Chennai -> Tambaram),
+    attached by the admin on the Locations page. One level only: a sub-city has no
+    sub-cities of its own. A main city's listing also shows its sub-cities' products.
+    """
+    name = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=140, unique=True, blank=True)
+    state = models.CharField(max_length=120, blank=True, default='')
+    is_active = models.BooleanField(default=True, db_index=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    # Other names, comma-separated, used only for search (e.g. "Bangalore,Bengalooru")
+    aliases = models.CharField(max_length=500, blank=True, default='')
+    # The main city this one is a sub-city of (Tambaram -> Chennai). Deleting the main city keeps its sub-cities.
+    parent = models.ForeignKey(
+        'self', null=True, blank=True, on_delete=models.SET_NULL, related_name='sub_cities',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = LocationManager()
+
+    class Meta:
+        ordering = ['sort_order', 'name']
+        constraints = [
+            models.UniqueConstraint(fields=['name', 'state'], name='uniq_location_name_state'),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name}, {self.state}" if self.state else self.name
+
+    def clean(self):
+        """One level of sub-cities (Django admin; the API checks the same rules)."""
+        super().clean()
+        if not self.parent_id:
+            return
+        if self.parent_id == self.pk:
+            raise ValidationError({'parent': "A city can't be its own sub-city."})
+        if self.parent.parent_id:
+            raise ValidationError({'parent': f"{self.parent.name} is a sub-city itself; pick its main city."})
+        if self.pk and Location.objects.filter(parent_id=self.pk).exists():
+            raise ValidationError({'parent': f"{self.name} has its own sub-cities, so it can't be a sub-city."})
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            taken = Location.objects.exclude(pk=self.pk)
+            base = slugify(self.name) or 'location'
+            # Same name in another state: aurangabad -> aurangabad-bihar
+            if self.state and taken.filter(slug=base).exists():
+                base = slugify(f"{self.name} {self.state}") or base
+            slug, n = base, 2
+            while taken.filter(slug=slug).exists():
+                slug = f"{base}-{n}"
+                n += 1
+            self.slug = slug
+        super().save(*args, **kwargs)
+
 
 class Product(models.Model):
     """Product model with comprehensive features and optimizations.
@@ -171,6 +273,12 @@ class Product(models.Model):
 
     offer = models.FileField(upload_to='product_offers/', null=True, blank=True)
 
+    locations = models.ManyToManyField(
+        Location,
+        blank=True,
+        related_name='products',
+        help_text="Cities this product is available in"
+    )
 
     
     
@@ -255,7 +363,7 @@ class Product(models.Model):
 
 class ProductImage(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
-    image = models.ImageField(upload_to=product_image_upload_path, max_length=500)
+    image = OptimizedImageField(upload_to=product_image_upload_path, max_length=500)
 
     def __str__(self):
         return f"Image for {self.product.name}"
@@ -346,8 +454,20 @@ class Quote(models.Model):
     company_name = models.CharField(max_length=200, blank=True, null=True)
     email = models.EmailField(max_length=200, blank=False, null=True)
     phone = models.CharField(max_length=100, blank=False, null=True)
+    # Billing/shipping address on the quotation PDF (older quotes have it only inside `message`)
+    address = models.CharField(max_length=500, blank=True, null=True)
+    quantity = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(9999)])
+    # Teammates copied on the customer's emails (confirmation and status updates); no fixed limit
+    additional_emails = models.JSONField(default=list, blank=True)
+    # The product's brochure/offer the customer opened ("brochure", "offer"): attached to their confirmation email
+    viewed_documents = models.JSONField(default=list, blank=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pending')
     source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default='website')
+    # Offline enquiries (products/offline_enquiries.py): the quotes/rentals logged together for one
+    # customer share a group, and `logged_by` is the admin who entered them
+    enquiry_group = models.UUIDField(null=True, blank=True, db_index=True, editable=False)
+    logged_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='logged_quotes', editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     last_request_time = models.DateTimeField(auto_now=True)
@@ -387,6 +507,15 @@ class Rental(models.Model):
     address = models.CharField(max_length=500, blank=True, null=True)
     email = models.EmailField(max_length=200, blank=False, null=True)
     phone = models.CharField(max_length=100, blank=False, null=True)
+    quantity = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(9999)])
+    # Teammates copied on the customer's emails (confirmation and status updates); no fixed limit
+    additional_emails = models.JSONField(default=list, blank=True)
+    # The product's brochure/offer the customer opened ("brochure", "offer"): attached to their confirmation email
+    viewed_documents = models.JSONField(default=list, blank=True)
+    # Offline enquiries: see Quote.enquiry_group
+    enquiry_group = models.UUIDField(null=True, blank=True, db_index=True, editable=False)
+    logged_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='logged_rentals', editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     last_request_time = models.DateTimeField(auto_now=True)

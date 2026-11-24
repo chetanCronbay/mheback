@@ -1,0 +1,17 @@
+{% extends "email/_vendor_letter.html" %}
+{# Several items of one offline enquiry, to their vendor (each item's quotation PDF carries its details) #}
+{% block title %}New Enquiry for {{ items|length }} of Your Products{% endblock %}
+{% block enquiry_details %}
+{% include "email/_offline_enquiry_items.html" %}
+{% with th="padding: 8px 12px; border: 1px solid #e3e3e3; background-color: #f7f7f7; text-align: left; vertical-align: top; width: 32%;" td="padding: 8px 12px; border: 1px solid #e3e3e3; vertical-align: top;" %}
+<table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="border-collapse: collapse; margin: 0 0 16px; font-size: 14px; line-height: 1.5;">
+    <tr><th style="{{ th }}">Customer Name</th><td style="{{ td }}">{{ customer.name }}</td></tr>
+    <tr><th style="{{ th }}">Email</th><td style="{{ td }}">{{ customer.email }}</td></tr>
+    <tr><th style="{{ th }}">Mobile No.</th><td style="{{ td }}">{{ customer.phone }}</td></tr>
+    {% if customer.company != 'N/A' %}<tr><th style="{{ th }}">Company Name</th><td style="{{ td }}">{{ customer.company }}</td></tr>{% endif %}
+    <tr><th style="{{ th }}">Address</th><td style="{{ td }}">{{ customer.address }}</td></tr>
+    <tr><th style="{{ th }}">Submitted On</th><td style="{{ td }}">{{ customer.submitted_on }}</td></tr>
+    {% if message %}<tr><th style="{{ th }}">Requirements</th><td style="{{ td }} white-space: pre-wrap;">{{ message }}</td></tr>{% endif %}
+</table>
+{% endwith %}
+{% endblock %}

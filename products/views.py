@@ -8,17 +8,25 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 from datetime import timedelta
+from django.http import HttpResponse
 from django.utils import timezone
-from django.db.models import Count, F, Value, IntegerField, Sum, Avg, OuterRef, Subquery
+from django.db.models import Count, F, Value, IntegerField, Sum, Avg, OuterRef, Prefetch, Subquery
 from django.db.models.functions import TruncMonth, TruncWeek, TruncYear
 
 from products.filters import QuoteFilterSet, RentalFilterSet
 from .models import *
 from .serializers import *
+from .selectors import visible_products_for, is_admin, public_products_q, ranked_product_search
+from .locations import (
+    PincodeLookupError, filter_by_location_slugs, in_use_locations, locations_with_counts,
+    lookup_pincode, match_pincode_locations, nearest_locations, prefer_location, search_locations,
+    with_main_cities, with_sub_city_ids,
+)
+from .quotation_pdf import build_quotation_pdf, is_generic_lead, quotation_filename, viewed_documents
 from users.permissions import ReadOnlyOrAdmin, IsVendorOwnerOrAdmin, IsAdmin
 from users.models import Role, Vendor  # Import Role model or constant
 from django.contrib.auth import get_user_model # For the User model
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.core.mail import send_mail
 from rest_framework.pagination import PageNumberPagination
 import django_filters
@@ -35,6 +43,104 @@ logger = logging.getLogger(__name__)
 # class RentalThrottle(UserRateThrottle):
 #     scope = 'rental'
 #     rate = '10/hour'
+
+class LocationPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+class LocationViewSet(viewsets.ModelViewSet):
+    """Cities products can be listed in. Read for everyone, write for admins.
+
+    Indian cities come preloaded (thousands), so the list is paginated and searchable:
+      ?search=chen     type-ahead, best match first (old names work too: bangalore, madras)
+      ?slug=chennai    one city by its URL slug
+      ?in_use=true     only cities that products are tagged with
+    Without a search the biggest cities come first (for admins: most products first).
+    Each city comes with its main city (`parent`) and its sub-cities (`sub_cities`).
+    """
+    serializer_class = LocationSerializer
+    permission_classes = [ReadOnlyOrAdmin]
+    filter_backends = []  # search and ordering are done in get_queryset (ranked search)
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    pagination_class = LocationPagination
+
+    def get_queryset(self):
+        params = self.request.query_params
+        admin = is_admin(self.request.user)
+        queryset = Location.objects.all()
+        if admin:
+            active = params.get('is_active')
+            if active in ('true', 'false'):
+                queryset = queryset.filter(is_active=(active == 'true'))
+            queryset = queryset.annotate(product_count=Count('products', distinct=True)).prefetch_related('sub_cities')
+        else:
+            queryset = queryset.filter(is_active=True).prefetch_related(
+                Prefetch('sub_cities', queryset=Location.objects.filter(is_active=True))
+            )
+
+        if params.get('slug'):
+            queryset = queryset.filter(slug=params['slug'].strip().lower())
+        if params.get('in_use') == 'true':
+            queryset = in_use_locations(queryset)
+
+        search = params.get('search', '').strip()
+        if search:
+            return search_locations(queryset, search)
+        # Preloaded biggest first, so id order puts the big cities first
+        return queryset.order_by('-product_count', 'id') if admin else queryset.order_by('id')
+
+    @action(detail=False, methods=['get'], url_path='slugs', permission_classes=[AllowAny])
+    def slugs(self, request):
+        """Every active city slug, unpaginated (~40 KB), for the website's routing.
+
+        The website uses it to tell a city from a category/subcategory in a URL
+        (/forklift/chennai) and to keep the visitor's city on listing links.
+        """
+        return Response({'slugs': list(
+            Location.objects.filter(is_active=True).order_by().values_list('slug', flat=True)
+        )})
+
+    @action(detail=False, methods=['get'], url_path='nearest')
+    def nearest(self, request):
+        """Cities closest to a GPS point (?lat=13.08&lng=80.27), for "Use my location"."""
+        try:
+            latitude = float(request.query_params.get('lat', ''))
+            longitude = float(request.query_params.get('lng', ''))
+        except ValueError:
+            return Response({'detail': 'lat and lng must be numbers.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            return Response({'detail': 'lat or lng is out of range.'}, status=status.HTTP_400_BAD_REQUEST)
+        context = {'request': request}
+        return Response([
+            {**LocationMiniSerializer(city, context=context).data, 'distance_km': distance}
+            for city, distance in nearest_locations(latitude, longitude)
+        ])
+
+    @action(detail=False, methods=['get'], url_path=r'pincode/(?P<pincode>[0-9]{6})', permission_classes=[IsAuthenticated])
+    def pincode(self, request, pincode=None):
+        """Cities for an Indian pincode (looked up with India Post), for the product city picker."""
+        try:
+            offices = lookup_pincode(pincode)
+        except PincodeLookupError as exc:
+            logger.warning("India Post pincode lookup failed for %s: %s", pincode, exc)
+            return Response(
+                {'detail': 'Pincode lookup is unavailable right now. Search for the city instead.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if not offices:
+            return Response({'detail': 'Pincode not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({
+            'pincode': pincode,
+            'district': offices[0]['District'],
+            'state': offices[0]['State'],
+            'areas': sorted({office['Name'] for office in offices if office['Name']})[:10],
+            'locations': LocationMiniSerializer(
+                match_pincode_locations(offices), many=True, context={'request': request}
+            ).data,
+        })
+
 
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
@@ -143,6 +249,12 @@ class ProductFilter(django_filters.FilterSet):
     min_price = django_filters.NumberFilter(field_name="price", lookup_expr='gte')
     max_price = django_filters.NumberFilter(field_name="price", lookup_expr='lte')
     average_rating = django_filters.NumberFilter(method='filter_by_rating')
+    # City slug, or several as "chennai,pune"
+    location = django_filters.CharFilter(method='filter_location')
+    # has_location=false finds products not yet tagged with any city
+    has_location = django_filters.BooleanFilter(method='filter_has_location')
+    # Products NOT available in these cities, e.g. "more from other locations" under a city listing
+    exclude_location = django_filters.CharFilter(method='filter_exclude_location')
 
     class Meta:
         model = Product
@@ -154,6 +266,24 @@ class ProductFilter(django_filters.FilterSet):
         return queryset.annotate(
             avg_rating=Avg('reviews__stars')
         ).filter(avg_rating__gte=value)
+
+    def filter_location(self, queryset, name, value):
+        slugs = [s.strip().lower() for s in value.split(',') if s.strip()]
+        return filter_by_location_slugs(queryset, slugs)
+
+    def filter_has_location(self, queryset, name, value):
+        tagged = Product.locations.through.objects.values('product_id')
+        return queryset.filter(id__in=tagged) if value else queryset.exclude(id__in=tagged)
+
+    def filter_exclude_location(self, queryset, name, value):
+        slugs = [s.strip().lower() for s in value.split(',') if s.strip()]
+        if not slugs:
+            return queryset
+        # A main city includes its sub-cities, as in the `location` filter
+        in_city = Product.locations.through.objects.filter(
+            Q(location__slug__in=slugs) | Q(location__parent__slug__in=slugs)
+        ).values('product_id')
+        return queryset.exclude(id__in=in_city)
 
 
 
@@ -323,32 +453,26 @@ class ProductViewSet(viewsets.ModelViewSet):
         Dynamically filters the queryset based on the user's role and ownership,
         ensuring Vendors see their own products PLUS the public catalog.
         """
-        queryset = super().get_queryset()
-        user = self.request.user
-
-        # --- FIX: Define the base criteria for a PUBLIC product FIRST ---
-        public_products_criteria = Q(
-            user__role__id=Role.VENDOR, 
-            user__is_active=True,       
-            is_active=True,             
-            status='approved'           
+        queryset = visible_products_for(self.request.user, super().get_queryset())
+        return queryset.select_related('category', 'subcategory', 'user').prefetch_related(
+            'images', 'reviews', 'locations', 'user__vendor'
         )
-        # -----------------------------------------------------------------
 
-        if not user.is_authenticated:
-            # Anonymous users/Regular Users: Only see the public catalog
-            return queryset.filter(public_products_criteria).order_by('-updated_at')
-
-        # 1. Admins see everything
-        if hasattr(user, 'role') and user.role.id == Role.ADMIN:
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        if self.action != 'list':
             return queryset
-        
-        # 2. VENDOR FIX: Vendor sees their OWN products OR all public products.
-        if hasattr(user, 'role') and user.role.name == 'Vendor':
-             return queryset.filter(Q(user=user) | public_products_criteria).order_by('-updated_at')
-
-        # 3. Default for other authenticated non-admin, non-vendor users
-        return queryset.filter(public_products_criteria).order_by('-updated_at')
+        # ?q=forklift (compare page): relevance-ranked search over name, category, brand, model,
+        # then description. Unlike ?search= (plain match, newest first), best matches come first.
+        query = self.request.query_params.get('q', '').strip()
+        if query:
+            queryset = ranked_product_search(queryset, query[:100], *queryset.query.order_by)
+        # ?prefer_location=chennai (home page sections): that city's products first,
+        # each part keeping the requested order. Unlike ?location=, nothing is left out.
+        city = self.request.query_params.get('prefer_location')
+        if city:
+            queryset = prefer_location(queryset, city, *queryset.query.order_by)
+        return queryset
 
     @action(detail=False, methods=['get'], url_path='map-user')
     def map_user(self, request):
@@ -382,6 +506,8 @@ class ProductViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['add_to_cart', 'add_to_wishlist', 'track_download', 'document_downloads']:
             return [IsAuthenticated()]
+        if self.action in ['bulk_update_status', 'bulk_assign_locations']:
+            return [IsAdmin()]
         return super().get_permissions()
 
     @action(detail=True, methods=['post'], url_path='track-download')
@@ -436,6 +562,109 @@ class ProductViewSet(viewsets.ModelViewSet):
 
         Product.objects.filter(id__in=ids).update(is_active=is_active)
         return Response({"detail": "Updated successfully."})
+
+    @action(detail=False, methods=['post'], url_path='bulk-assign-locations')
+    def bulk_assign_locations(self, request):
+        """Admin: add, replace or remove cities on many products at once.
+
+        Body: {"product_ids": [..], "location_ids": [..], "mode": "add" | "replace" | "remove"}
+        A sub-city brings its main city along (add, replace); removing a main city also
+        removes its sub-cities, as in the product form.
+        """
+        product_ids = request.data.get('product_ids')
+        location_ids = request.data.get('location_ids')
+        mode = request.data.get('mode', 'add')
+
+        if mode not in ('add', 'replace', 'remove'):
+            return Response({"detail": "mode must be add, replace or remove."}, status=400)
+        if not isinstance(product_ids, list) or not isinstance(location_ids, list) or not product_ids:
+            return Response({"detail": "product_ids and location_ids must be lists."}, status=400)
+        if len(product_ids) > 1000:
+            return Response({"detail": "At most 1000 products per request."}, status=400)
+        if mode != 'replace' and not location_ids:
+            return Response({"detail": "Select at least one location."}, status=400)
+
+        try:
+            product_ids = list(Product.objects.filter(id__in=[int(i) for i in product_ids]).values_list('id', flat=True))
+            locations = list(Location.objects.filter(id__in=[int(i) for i in location_ids]))
+        except (TypeError, ValueError):
+            return Response({"detail": "Ids must be integers."}, status=400)
+        if mode == 'remove':
+            location_ids = with_sub_city_ids(city.id for city in locations)
+        else:
+            location_ids = [city.id for city in with_main_cities(locations)]
+
+        Through = Product.locations.through
+        with transaction.atomic():
+            if mode == 'remove':
+                Through.objects.filter(product_id__in=product_ids, location_id__in=location_ids).delete()
+            else:
+                if mode == 'replace':
+                    Through.objects.filter(product_id__in=product_ids).delete()
+                Through.objects.bulk_create(
+                    [Through(product_id=p, location_id=l) for p in product_ids for l in location_ids],
+                    ignore_conflicts=True,
+                )
+
+        return Response({"products": len(product_ids), "locations": len(location_ids), "mode": mode})
+
+    def _scoped_products(self, request, keys):
+        """Visible products narrowed by the given ProductFilter query params only."""
+        data = request.query_params.copy()
+        for key in list(data.keys()):
+            if key not in keys:
+                del data[key]
+        return ProductFilter(data=data, queryset=visible_products_for(request.user), request=request).qs
+
+    @action(detail=False, methods=['get'], url_path='category-counts', permission_classes=[AllowAny])
+    def category_counts(self, request):
+        """Public products per category and subcategory: {"categories": {id: n}, "subcategories": {id: n}}.
+
+        Unlike the categories API's product_count (every product, pending ones too), these are the
+        products visitors can actually see, as the compare page's "Browse by category" lists them.
+        """
+        public = Product.objects.filter(public_products_q()).order_by()
+
+        def counts(field):
+            rows = public.exclude(**{field: None}).values(field).annotate(n=Count('id'))
+            return {str(row[field]): row['n'] for row in rows}
+
+        return Response({'categories': counts('category'), 'subcategories': counts('subcategory')})
+
+    @action(detail=False, methods=['get'], url_path='location-counts')
+    def location_counts(self, request):
+        """Cities this listing has products in, most products first, with their counts.
+
+        Scope with the same params as the product list: category, subcategory, type, user.
+        Cities come from the products themselves (set by the admin or vendor per product).
+        """
+        products = self._scoped_products(request, ('category', 'subcategory', 'type', 'user'))
+        context = {'request': request}
+        return Response([
+            {**LocationMiniSerializer(location, context=context).data, 'product_count': count}
+            for location, count in locations_with_counts(products)
+        ])
+
+    @action(detail=False, methods=['get'], url_path='rating-summary')
+    def rating_summary(self, request):
+        """Review summary for a listing: average, total and count per star.
+
+        Scope: category, subcategory, type, user and location (same as the product list).
+        """
+        from users.models import Reviews
+
+        products = self._scoped_products(request, ('category', 'subcategory', 'type', 'user', 'location'))
+        rows = (
+            Reviews.objects.filter(product_id__in=products.values('id'))
+            .values('stars').annotate(n=Count('id'))
+        )
+        distribution = {star: 0 for star in range(5, 0, -1)}
+        for row in rows:
+            if row['stars'] in distribution:
+                distribution[row['stars']] = row['n']
+        total = sum(distribution.values())
+        average = round(sum(star * n for star, n in distribution.items()) / total, 1) if total else None
+        return Response({'average': average, 'total': total, 'distribution': distribution})
 
     # --- MODIFIED: upload_images (This handles all file uploads, including the main image) ---
     @action(detail=True, methods=['post'], parser_classes=[MultiPartParser, FormParser])
@@ -524,26 +753,34 @@ class ProductViewSet(viewsets.ModelViewSet):
     def new_arrival(self, request):
         """
         Get top 10 products by creation date (most recent first).
+        With ?prefer_location=<city slug>, products available in that city come first.
         """
-        products = Product.objects.filter(is_active=True, status='approved').order_by('-created_at')[:10]
+        products = prefer_location(
+            Product.objects.filter(is_active=True, status='approved'),
+            request.query_params.get('prefer_location'),
+            '-created_at',
+        )[:10]
         serializer = self.get_serializer(products, many=True)
         return Response({
             'count': products.count(),
             'products': serializer.data
         })
-    
+
     @action(detail=False, methods=['get'], url_path='top-rated')
     def top_rated(self, request):
         """
         Get top 10 products by average review star count.
         Products without reviews are excluded.
+        With ?prefer_location=<city slug>, products available in that city come first.
         """
         products = (
             Product.objects.filter(is_active=True, status='approved')
             .annotate(avg_rating=Avg('reviews__stars'))
-            .filter(avg_rating__isnull=False) 
-            .order_by('-avg_rating', '-created_at')[:10]
+            .filter(avg_rating__isnull=False)
         )
+        products = prefer_location(
+            products, request.query_params.get('prefer_location'), '-avg_rating', '-created_at'
+        )[:10]
         serializer = self.get_serializer(products, many=True)
         return Response({
             'count': products.count(),
@@ -554,6 +791,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     def most_popular(self, request):
         """
         Get top 10 products by popularity (sum of quotes, wishlists, carts).
+        With ?prefer_location=<city slug>, products available in that city come first.
         """
         products = (
             Product.objects.filter(is_active=True, status='approved')
@@ -563,8 +801,10 @@ class ProductViewSet(viewsets.ModelViewSet):
                 cart_count=Count('cart', distinct=True),
                 popularity=F('quote_count') + F('wishlist_count') + F('cart_count')
             )
-            .order_by('-popularity', '-created_at')[:10]
         )
+        products = prefer_location(
+            products, request.query_params.get('prefer_location'), '-popularity', '-created_at'
+        )[:10]
         serializer = self.get_serializer(products, many=True)
         return Response(serializer.data)
 
@@ -806,6 +1046,30 @@ class StandardResultsSetPagination(PageNumberPagination):
     page_size_query_param = 'page_size'
     max_page_size = 10000
 
+def enquiry_viewed_documents(serializer, user):
+    """The product's brochure/offer this customer opened: what the website reports plus logged downloads."""
+    data = serializer.validated_data
+    return viewed_documents(data['product'], user, data.get('email') or '', data.get('viewed_documents') or [])
+
+
+def already_requested_message(quote) -> str:
+    """Why a logged-in customer can't request a quote for the same product again."""
+    when = f" on {timezone.localtime(quote.created_at).strftime('%d %b %Y')}" if quote else ""
+    return (
+        f"You already requested a quote for this product{when}. "
+        "Your quotation was emailed to you, and the vendor will contact you soon."
+    )
+
+
+def quotation_pdf_response(enquiry):
+    """The quote/rental quotation PDF as a download (none for offline generic vendor leads)."""
+    if is_generic_lead(enquiry):
+        return Response({"detail": "No quotation for this enquiry."}, status=status.HTTP_404_NOT_FOUND)
+    response = HttpResponse(build_quotation_pdf(enquiry), content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="{quotation_filename(enquiry)}"'
+    return response
+
+
 class QuoteViewSet(viewsets.ModelViewSet):
     """
     A ViewSet for viewing and managing quotes, supporting advanced filtering 
@@ -860,19 +1124,35 @@ class QuoteViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         user = self.request.user
-        
+
         if user and user.is_authenticated:
+            # One quote request per product per account (unique_user_product_quote): say so
+            # instead of failing on the database constraint
+            existing = Quote.objects.filter(user=user, product=serializer.validated_data['product']).first()
+            if existing:
+                raise serializers.ValidationError({'detail': already_requested_message(existing)})
+
             recent_requests = Quote.objects.filter(
                 user=user,
                 last_request_time__gte=timezone.now() - timedelta(hours=1)
             ).count()
-            
+
             if recent_requests >= 5:
                 raise serializers.ValidationError("Too many quote requests recently. Please wait before submitting another.")
-            
-            serializer.save(user=user)
+
+            try:
+                with transaction.atomic():
+                    serializer.save(user=user, viewed_documents=enquiry_viewed_documents(serializer, user))
+            except IntegrityError:  # the same request sent twice at once (double click)
+                existing = Quote.objects.filter(user=user, product=serializer.validated_data['product']).first()
+                raise serializers.ValidationError({'detail': already_requested_message(existing)})
         else:
-            serializer.save(user=None)
+            serializer.save(user=None, viewed_documents=enquiry_viewed_documents(serializer, None))
+
+    @action(detail=True, methods=['get'], url_path='pdf')
+    def pdf(self, request, pk=None):
+        """The quotation PDF, for the customer, the product's vendor or an admin."""
+        return quotation_pdf_response(self.get_object())
 
     @action(detail=True, methods=['post'])
     def approve(self, request, pk=None):
@@ -978,11 +1258,16 @@ class RentalViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         user = self.request.user
-        
+
         if user and user.is_authenticated:
-            serializer.save(user=user)
+            serializer.save(user=user, viewed_documents=enquiry_viewed_documents(serializer, user))
         else:
-            serializer.save(user=None)
+            serializer.save(user=None, viewed_documents=enquiry_viewed_documents(serializer, None))
+
+    @action(detail=True, methods=['get'], url_path='pdf')
+    def pdf(self, request, pk=None):
+        """The rental quotation PDF, for the customer, the product's vendor or an admin."""
+        return quotation_pdf_response(self.get_object())
 
     @action(detail=True, methods=['post'])
     def approve(self, request, pk=None):

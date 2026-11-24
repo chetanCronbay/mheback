@@ -1,0 +1,29 @@
+{% extends "email/_letter_base.html" %}
+{# The customer's quote/rental confirmation: a short letter, with their quotation PDF(s) attached. #}
+{# Children fill `request_summary`, `quotation_label`, `next_steps` and `enquiry_details` (shown only when a PDF is missing). #}
+{% block content %}
+<p style="margin: 0 0 16px;">Dear {{ customer_name }},</p>
+
+<p style="margin: 0 0 16px; font-weight: bold;">Greetings from MHE Bazar!</p>
+
+<p style="margin: 0 0 16px;">Thank you for your enquiry with MHE Bazar. {% block request_summary %}{% endblock %}</p>
+
+{% if pdf_count %}
+<p style="margin: 0 0 16px;">Please find attached your {% block quotation_label %}quotation{% endblock %}{% if quotation_filename %} (<strong>{{ quotation_filename }}</strong>){% endif %} with the complete details of your enquiry.</p>
+{% endif %}
+{% if attached_documents %}
+<p style="margin: 0 0 16px;">We have also attached the product {{ attached_documents|join:" and "|lower }} you viewed.</p>
+{% endif %}
+{% for link in document_links %}
+<p style="margin: 0 0 16px;">The product {{ link.label|lower }} you viewed is too large to attach. You can <a href="{{ link.url }}" style="color: #1155cc;">download it here</a>.</p>
+{% endfor %}
+
+{% if show_details %}
+<p style="margin: 0 0 8px; font-weight: bold;">Your enquiry details:</p>
+{% block enquiry_details %}{% endblock %}
+{% endif %}
+
+<p style="margin: 0 0 16px;">{% block next_steps %}{% endblock %}</p>
+
+<p style="margin: 0;">Thank you for choosing MHE Bazar. We look forward to serving you.</p>
+{% endblock %}

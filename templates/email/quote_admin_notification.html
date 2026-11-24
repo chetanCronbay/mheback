@@ -62,6 +62,8 @@
                             <tr><th>Request Date</th><td>{{ full_details.Submitted_On }}</td></tr>
                             </table>
 
+                            {% include "email/_enquiry_attachments.html" %}
+
                         {% if full_details.Message != 'N/A' %}
                         <div class="message-box">
                             <h4 style="margin-top: 0; color: #ffc107;">Customer Message:</h4>

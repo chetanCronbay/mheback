@@ -1,0 +1,19 @@
+{# One quote/rental's details, for letters sent without a quotation PDF (general vendor leads, or the PDF couldn't be built). #}
+{% with th="padding: 8px 12px; border: 1px solid #e3e3e3; background-color: #f7f7f7; text-align: left; vertical-align: top; width: 32%;" td="padding: 8px 12px; border: 1px solid #e3e3e3; vertical-align: top;" %}
+<table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="border-collapse: collapse; margin: 0 0 16px; font-size: 14px; line-height: 1.5;">
+    <tr><th style="{{ th }}">Customer Name</th><td style="{{ td }}">{{ full_details.Customer_Name }}</td></tr>
+    <tr><th style="{{ th }}">Email</th><td style="{{ td }}"><a href="mailto:{{ full_details.Email }}" style="color: #1155cc;">{{ full_details.Email }}</a></td></tr>
+    <tr><th style="{{ th }}">Mobile No.</th><td style="{{ td }}">{{ full_details.Phone }}</td></tr>
+    {% if full_details.Company_Name != 'N/A' %}<tr><th style="{{ th }}">Company Name</th><td style="{{ td }}">{{ full_details.Company_Name }}</td></tr>{% endif %}
+    {% if not is_generic %}
+    <tr><th style="{{ th }}">Product</th><td style="{{ td }}"><a href="{{ product_url }}" style="color: #1155cc;">{{ full_details.Product }}</a></td></tr>
+    <tr><th style="{{ th }}">Quantity</th><td style="{{ td }}">{% firstof quote.quantity rental.quantity %}</td></tr>
+    {% endif %}
+    {% if rental %}<tr><th style="{{ th }}">Rental Period</th><td style="{{ td }}">{{ full_details.Start_Date }} to {{ full_details.End_Date }}</td></tr>{% endif %}
+    <tr><th style="{{ th }}">Address</th><td style="{{ td }}">{{ full_details.Company_Address }}</td></tr>
+    <tr><th style="{{ th }}">Submitted On</th><td style="{{ td }}">{{ full_details.Submitted_On }}</td></tr>
+    {% if rental %}
+    {% if full_details.Notes != 'No additional notes provided.' %}<tr><th style="{{ th }}">Requirements</th><td style="{{ td }} white-space: pre-wrap;">{{ full_details.Notes }}</td></tr>{% endif %}
+    {% elif full_details.Message != 'N/A' %}<tr><th style="{{ th }}">Requirements</th><td style="{{ td }} white-space: pre-wrap;">{{ full_details.Message }}</td></tr>{% endif %}
+</table>
+{% endwith %}

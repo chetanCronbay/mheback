@@ -68,6 +68,8 @@
                             <tr><th>Request Date</th><td>{{ full_details.Submitted_On }}</td></tr>
                         </table>
 
+                        {% include "email/_enquiry_attachments.html" %}
+
                         {# Check if there are any notes or a WhatsApp contact flag #}
                         {% if full_details.Notes != 'No additional notes provided.' or full_details.is_whatsapp_contact %}
                         <div class="message-box">

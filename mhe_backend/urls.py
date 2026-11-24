@@ -2,20 +2,24 @@
 
 from django.contrib import admin
 from django.http import HttpResponse
-from django.urls import path, include
+import re
+
+from django.urls import path, include, re_path
 from mhe_backend import settings
-from django.conf.urls.static import static
+from util.media import serve_media
 from rest_framework.routers import DefaultRouter
 
 from banners.views import BannerViewSet
 from products.views import (
     CategoryViewSet, ProductSearchViewSet, ProductVendorPhoneView, SubcategoryViewSet, ProductViewSet,
-    CartViewSet, UniversalSearchViewSet, WishlistViewSet, QuoteViewSet, RentalViewSet
+    CartViewSet, UniversalSearchViewSet, WishlistViewSet, QuoteViewSet, RentalViewSet,
+    LocationViewSet,
 )
 from users.views import (
     AdminDashboardSummaryView, MyVendorStatsView, NewsletterSubscriptionViewSet, RoleViewSet, TrainingRegistrationViewSet, UserViewSet, ContactFormViewSet, ReviewViewSet, GoogleLogin, RegisterView, EmailTokenObtainPairView, VendorDashboardView,
     VendorViewSet, VendorApplicationView, MyVendorApplicationView, ApprovedVendorListView, VendorStatsView, ForgotPasswordRequestView, ResetPasswordView, VendorNotificationListView,sendotp,verifyotp,VendorContactLogViewSet,AdminVendorTrackingViewSet,track_whatsapp_clicks
 )
+from products.offline_enquiries import OfflineEnquiryView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from order_management.views import (
@@ -34,6 +38,7 @@ router.register(r'roles', RoleViewSet, basename='role')
 router.register(r'users', UserViewSet, basename='user')
 router.register(r'categories', CategoryViewSet, basename='category')
 router.register(r'subcategories', SubcategoryViewSet, basename='subcategory')
+router.register(r'locations', LocationViewSet, basename='location')
 router.register(r'products', ProductViewSet, basename='product')
 router.register(r'cart', CartViewSet, basename='cart')
 router.register(r'wishlist', WishlistViewSet, basename='wishlist')
@@ -126,12 +131,15 @@ urlpatterns = [
     
     
     # ✅ Default router URLs (includes all ViewSet routes)
+    path('api/enquiries/offline/', OfflineEnquiryView.as_view(), name='offline-enquiry'),
     path('api/', include(router.urls)),
 ]
 
-# ✅ Serve media files in development
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# Media files (uploads). SERVE_MEDIA is independent of DEBUG; see settings.py.
+if settings.SERVE_MEDIA:
+    urlpatterns += [
+        re_path(r'^%s(?P<path>.*)$' % re.escape(settings.MEDIA_URL.lstrip('/')), serve_media),
+    ]
 
 """
 Complete Vendor API Endpoints:

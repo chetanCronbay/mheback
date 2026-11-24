@@ -1,0 +1,34 @@
+{% extends "email/_letter_base.html" %}
+{# The vendor's quote/rental email: MHE Bazar's enquiry letter, with the quotation PDF(s) attached. #}
+{# Children fill `enquiry_details`, shown only when a PDF is missing (`show_details`). #}
+{% block content %}
+<p style="margin: 0 0 16px;">Dear {% if vendor_company_name and vendor_company_name != 'N/A' %}{{ vendor_company_name }} Team{% else %}Team{% endif %},</p>
+
+<p style="margin: 0 0 16px; font-weight: bold;">Greetings from MHE Bazar!</p>
+
+<p style="margin: 0 0 16px;">We hope you are doing well.</p>
+
+<p style="margin: 0 0 16px;">MHE Bazar is a one-stop platform for comprehensive material handling equipment solutions, connecting buyers and sellers across the industry. We deal in new and used equipment, rentals, spare parts, batteries, attachments and related services.</p>
+
+<p style="margin: 0 0 16px;">We are reaching out to explore a potential business opportunity with your organisation.</p>
+
+{% if show_details %}
+<p style="margin: 0 0 16px;">Please find our enquiry details and specific requirements below{% if pdf_count %} and in the attached PDF{{ pdf_count|pluralize }}{% endif %}. We request you to review them and share the relevant information, including:</p>
+{% else %}
+<p style="margin: 0 0 16px;">Please find the attached PDF{{ pdf_count|pluralize }} containing our enquiry details and specific requirements. We request you to review the document{{ pdf_count|pluralize }} and share the relevant information, including:</p>
+{% endif %}
+
+<ul style="margin: 0 0 16px; padding-left: 24px;">
+    <li style="margin: 0 0 4px;">Product availability and specifications</li>
+    <li style="margin: 0 0 4px;">Best possible pricing and quotation</li>
+    <li style="margin: 0 0 4px;">Delivery timelines</li>
+    <li style="margin: 0 0 4px;">Warranty and service details</li>
+    <li style="margin: 0 0 4px;">Any additional technical information or recommendations</li>
+</ul>
+
+{% if show_details %}{% block enquiry_details %}{% endblock %}{% endif %}
+
+<p style="margin: 0 0 16px;">We believe in building long-term, reliable business relationships with our vendor partners and look forward to exploring opportunities to work together.</p>
+
+<p style="margin: 0;">Thank you for your time and consideration. We look forward to hearing from you.</p>
+{% endblock %}

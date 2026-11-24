@@ -1,4 +1,5 @@
 from django.db import models
+from util.fields import OptimizedImageField
 from products.models import Category 
 
 def blog_path(instance, filename):
@@ -8,7 +9,7 @@ def blog_path(instance, filename):
 class Blog(models.Model):
     blog_title = models.CharField(max_length=100)
     blog_category = models.ForeignKey(Category,on_delete=models.CASCADE, related_name='blogCategory', help_text="Blog category")
-    image1 = models.ImageField(max_length=500, null=False, blank=False, upload_to=blog_path)
+    image1 = OptimizedImageField(max_length=500, null=False, blank=False, upload_to=blog_path)
     description = models.TextField(null=True, blank=True)
     meta_title = models.CharField(max_length=200, null=True, blank=True)
     description1 = models.CharField(max_length=500, null=True, blank=True)
