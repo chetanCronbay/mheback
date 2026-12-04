@@ -221,7 +221,7 @@ class OfflineEnquiryTests(APITestCase):
         self.client.force_authenticate(None)
         r = self.client.post("/api/quotes/", {
             "product": self.a1.id, "message": "Price?", "full_name": "Web Buyer", "email": "web@x.com",
-            "phone": "+911234567890", "company_name": "Web Co",
+            "phone": "+911234567890", "company_name": "Web Co", "gst_number": "29ABCDE1234F1ZW",
         }, format="json")
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(len(mail.outbox), 3)

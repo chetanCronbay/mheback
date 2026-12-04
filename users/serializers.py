@@ -14,6 +14,7 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from .models import VendorContactLog, Vendor
 
 from products.models import Product
+from products.serializers import force_https
 
 from .models import NewsletterSubscription, TrainingRegistration, User, UserBanner, Role, ContactForm, Reviews, ReviewImages, Vendor, VendorContactLog
 from django.core.exceptions import ValidationError
@@ -395,6 +396,55 @@ class VendorUpdateSerializer(serializers.ModelSerializer):
 
 
 
+def vendor_media_url(field, request):
+    """Absolute https URL of an uploaded file, or None."""
+    if not field:
+        return None
+    url = field.url
+    return force_https(request.build_absolute_uri(url) if request else url)
+
+
+class VendorSeoSerializer(serializers.ModelSerializer):
+    """Admin-only: the brand-store page's Google meta (meta_*) and link-preview (og_*) fields.
+
+    Empty og_* falls back to meta_*, and empty meta_* to text built from the brand and company name.
+    Send remove_og_image=true to clear the image.
+    """
+    remove_og_image = serializers.BooleanField(write_only=True, required=False, default=False)
+
+    class Meta:
+        model = Vendor
+        fields = [
+            'id', 'brand', 'company_name', 'meta_title', 'meta_description',
+            'og_title', 'og_description', 'og_image', 'remove_og_image',
+        ]
+        read_only_fields = ['id', 'brand', 'company_name']
+
+    def validate_meta_title(self, value: str) -> str:
+        return (value or '').strip()
+
+    def validate_meta_description(self, value: str) -> str:
+        return (value or '').strip()
+
+    def validate_og_title(self, value: str) -> str:
+        return (value or '').strip()
+
+    def validate_og_description(self, value: str) -> str:
+        return (value or '').strip()
+
+    def update(self, instance: Vendor, validated_data: Dict[str, Any]) -> Vendor:
+        if validated_data.pop('remove_og_image', False) and not validated_data.get('og_image'):
+            if instance.og_image:
+                instance.og_image.delete(save=False)
+            validated_data['og_image'] = None
+        return super().update(instance, validated_data)
+
+    def to_representation(self, instance: Vendor) -> Dict[str, Any]:
+        data = super().to_representation(instance)
+        data['og_image'] = vendor_media_url(instance.og_image, self.context.get('request'))
+        return data
+
+
 class VendorProfileSerializer(serializers.ModelSerializer):
     """
     Public serializer for vendor profile display.
@@ -402,15 +452,19 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     """
     user_info = serializers.SerializerMethodField()
     product_count = serializers.IntegerField(read_only=True)
-    
+    og_image = serializers.SerializerMethodField()
+
     class Meta:
         model = Vendor
         fields = [
-            'id','user_info', 'company_name','company_phone', 'brand', 'company_address', 
+            'id','user_info', 'company_name','company_phone', 'brand', 'company_address',
             'pcode', 'product_count',
+            # Brand-store page SEO (Google) and link previews (og), set by the admin
+            'meta_title', 'meta_description', 'og_title', 'og_description', 'og_image',
         ]
 
-    # users/serializers.py
+    def get_og_image(self, obj: Vendor):
+        return vendor_media_url(obj.og_image, self.context.get('request'))
 
     def get_user_info(self, obj: Vendor) -> Dict[str, Any]:
         """Get public user information."""
@@ -422,7 +476,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         if user.profile_photo and hasattr(user.profile_photo, 'url'):
             # If the request object exists, build a full URL
             if request:
-                profile_photo_url = request.build_absolute_uri(user.profile_photo.url)
+                profile_photo_url = force_https(request.build_absolute_uri(user.profile_photo.url))
             # Otherwise, fall back to the relative URL
             else:
                 profile_photo_url = user.profile_photo.url

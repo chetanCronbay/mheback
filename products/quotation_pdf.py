@@ -273,6 +273,7 @@ def _customer(enquiry) -> dict:
         "name": (enquiry.full_name or "").strip(),
         "address": "" if address.startswith("N/A") else address,
         "phone": (enquiry.phone or "").strip(),
+        "gstin": (getattr(enquiry, "gst_number", "") or "").strip(),
         "requirements": requirements.strip(),
     }
 
@@ -322,6 +323,8 @@ def _address_block(customer: dict) -> Paragraph:
     lines += [escape(line.strip()) for line in customer["address"].splitlines() if line.strip()]
     if customer["phone"]:
         lines.append(f"Mobile: {escape(customer['phone'])}")
+    if customer.get("gstin"):
+        lines.append(f"GSTIN: <b>{escape(customer['gstin'])}</b>")
     return _p("<br/>".join(lines))
 
 
@@ -553,7 +556,7 @@ def build_quotation_pdf(enquiry) -> bytes:
     if vendor:
         brand = (vendor.brand or vendor.company_name or "").strip()
         name = f"{brand} ({vendor.company_name.strip()})" if vendor.company_name and vendor.company_name.strip() != brand else brand
-        seller = [_link(name, f"{WEBSITE_URL}/vendor-listing/{slugify(brand)}", "seller")]
+        seller = [_link(name, f"{WEBSITE_URL}/vendors/{slugify(brand)}", "seller")]
         if vendor.company_address and vendor.company_address.strip():
             seller.append(_p(escape(vendor.company_address.strip()).replace("\n", "<br/>"), "muted"))
         contact = " &nbsp;|&nbsp; ".join(escape(part.strip()) for part in (vendor.company_email, vendor.company_phone) if part and part.strip())

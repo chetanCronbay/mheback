@@ -662,9 +662,9 @@ class VendorViewSet(viewsets.ModelViewSet):
         elif self.action in ['update', 'partial_update']:
             permission_classes = [VendorAccessPermission]
         
-        elif self.action in ['destroy', 'approve']:
+        elif self.action in ['destroy', 'approve', 'seo']:
             permission_classes = [IsAdmin]
-            
+
         elif self.action in ['my_stats', 'my_vendor']:
             permission_classes = [permissions.IsAuthenticated]
             
@@ -695,7 +695,7 @@ class VendorViewSet(viewsets.ModelViewSet):
         try:
             # Using iexact for case-insensitive exact match
             vendor = self.queryset.get(brand__iexact=brand_name)
-            serializer = VendorProfileSerializer(vendor) # Re-using VendorProfileSerializer
+            serializer = VendorProfileSerializer(vendor, context={'request': request}) # Re-using VendorProfileSerializer
             return Response(serializer.data)
         except Vendor.DoesNotExist:
             return Response({'error': 'Vendor with this brand name not found.'}, status=status.HTTP_404_NOT_FOUND)
@@ -719,13 +719,25 @@ class VendorViewSet(viewsets.ModelViewSet):
                 
                 # Use iexact for case-insensitive exact match
                 vendor = self.queryset.get(brand__iexact=brand_name)
-                serializer = VendorProfileSerializer(vendor)
+                serializer = VendorProfileSerializer(vendor, context={'request': request})
                 return Response(serializer.data)
             except Vendor.DoesNotExist:
                 return Response({'error': 'Vendor with this brand name not found.'}, status=status.HTTP_404_NOT_FOUND)
             except Exception as e:
                 logger.error(f"Error fetching vendor by slug: {e}")
                 return Response({'error': 'An internal error occurred.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=True, methods=['get', 'patch'], url_path='seo',
+            parser_classes=[MultiPartParser, FormParser, JSONParser])
+    def seo(self, request, pk=None):
+        """Admin only: GET/PATCH the brand-store page's meta title, description and link-preview image."""
+        vendor = self.get_object()
+        if request.method == 'GET':
+            return Response(VendorSeoSerializer(vendor, context={'request': request}).data)
+        serializer = VendorSeoSerializer(vendor, data=request.data, partial=True, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
 
       
     

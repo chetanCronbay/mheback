@@ -8,7 +8,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 from datetime import timedelta
-from django.http import HttpResponse
+from django.http import HttpResponse, QueryDict
 from django.utils import timezone
 from django.db.models import Count, F, Value, IntegerField, Sum, Avg, OuterRef, Prefetch, Subquery
 from django.db.models.functions import TruncMonth, TruncWeek, TruncYear
@@ -361,10 +361,25 @@ class ProductViewSet(viewsets.ModelViewSet):
                      logger.error(f"CRITICAL INSERTION ERROR for product {product.id}: {e}")
 
 
-    #  perform_create 
-     
+    def _form_data_without_files(self):
+        """request.data's text fields, as a mutable copy.
+
+        request.data.copy() deep-copies uploaded files too, which fails once DRF has checked an
+        image upload (og_image): the PIL image it keeps can't be copied.
+        """
+        data = self.request.data
+        if hasattr(data, 'lists'):  # QueryDict (multipart/form)
+            copy = QueryDict(mutable=True)
+            for key, values in data.lists():
+                if key not in self.request.FILES:
+                    copy.setlist(key, values)
+            return copy
+        return dict(data)
+
+    #  perform_create
+
     def perform_create(self, serializer):
-        mutable_data = self.request.data.copy()
+        mutable_data = self._form_data_without_files()
         
         # 1. Extract YouTube links safely
         youtube_links_list = mutable_data.get('youtube_links', ['[]'])
@@ -407,7 +422,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     # --- MODIFIED: perform_update (FIXED IMMUTABLE & JSON DECODE ERRORS) ---
         # 🚨 REPLACE YOUR EXISTING perform_update WITH THIS
     def perform_update(self, serializer):
-        mutable_data = self.request.data.copy()
+        mutable_data = self._form_data_without_files()
 
         # 1. Extract YouTube links safely 
         youtube_links_list = mutable_data.get('youtube_links', ['[]'])

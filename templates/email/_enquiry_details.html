@@ -5,6 +5,7 @@
     <tr><th style="{{ th }}">Email</th><td style="{{ td }}"><a href="mailto:{{ full_details.Email }}" style="color: #1155cc;">{{ full_details.Email }}</a></td></tr>
     <tr><th style="{{ th }}">Mobile No.</th><td style="{{ td }}">{{ full_details.Phone }}</td></tr>
     {% if full_details.Company_Name != 'N/A' %}<tr><th style="{{ th }}">Company Name</th><td style="{{ td }}">{{ full_details.Company_Name }}</td></tr>{% endif %}
+    {% if full_details.GSTIN != 'N/A' %}<tr><th style="{{ th }}">GSTIN</th><td style="{{ td }} font-family: monospace; letter-spacing: 0.5px;">{{ full_details.GSTIN }}</td></tr>{% endif %}
     {% if not is_generic %}
     <tr><th style="{{ th }}">Product</th><td style="{{ td }}"><a href="{{ product_url }}" style="color: #1155cc;">{{ full_details.Product }}</a></td></tr>
     <tr><th style="{{ th }}">Quantity</th><td style="{{ td }}">{% firstof quote.quantity rental.quantity %}</td></tr>

@@ -59,6 +59,7 @@
                                 <a href="tel:{{ full_details.Phone }}" style="color: #333; text-decoration: none;"><strong>{{ full_details.Phone }}</strong></a>
                             </td></tr>
                             <tr><th>Company Name</th><td>{{ full_details.Company_Name }}</td></tr>
+                            {% if full_details.GSTIN != 'N/A' %}<tr><th>GSTIN</th><td><strong>{{ full_details.GSTIN }}</strong></td></tr>{% endif %}
                             <tr><th>Product Name</th><td><strong>{{ full_details.Product }}</strong></td></tr>
                             <tr><th>Product Link</th><td><a href="{{ product_url }}" style="color: #007bff;">{{ product_url }}</a></td></tr>
                             <tr><th>Vendor Company</th><td>{{ full_details.Vendor_Company }}</td></tr>

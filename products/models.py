@@ -29,6 +29,10 @@ def product_image_upload_path(instance, filename):
 def product_brochure_upload_path(instance, filename):
     return f'products/{instance.id}/brochure/{filename}'
 
+def product_og_image_upload_path(instance, filename):
+    # No product id here: a new product has none yet when its files are saved
+    return f'products/og/{filename}'
+
 def location_image_upload_path(instance, filename):
     # Only migration 0023 uses this now (Location.image was removed in 0029); keep it so that migration loads.
     return f'locations/{instance.slug or slugify(instance.name)}/{filename}'
@@ -202,9 +206,17 @@ class Product(models.Model):
         help_text="SEO meta title"
     )
     meta_description = models.TextField(
-        blank=True, 
+        blank=True,
         null=True,
         help_text="SEO meta description"
+    )
+    # Link previews (WhatsApp, LinkedIn, Facebook, X), separate from the Google meta above.
+    # Admin-only. Empty = falls back to the meta title/description, then to the auto-built text.
+    og_title = models.CharField(max_length=255, blank=True, null=True, help_text="Share-preview (og:title) title")
+    og_description = models.TextField(blank=True, null=True, help_text="Share-preview (og:description) text")
+    og_image = OptimizedImageField(
+        upload_to=product_og_image_upload_path, max_length=500, blank=True, null=True,
+        help_text="Share-preview (og:image) image, ideally 1200x630; empty = first product photo",
     )
     manufacturer = models.CharField(
         max_length=255, 
@@ -457,6 +469,9 @@ class Quote(models.Model):
     # Billing/shipping address on the quotation PDF (older quotes have it only inside `message`)
     address = models.CharField(max_length=500, blank=True, null=True)
     quantity = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(9999)])
+    # Customer's GSTIN for the GST invoice: required on new requests (serializer), blank on older ones;
+    # upper case, checked by util.gstin. On the quotation PDF and emails
+    gst_number = models.CharField(max_length=15, blank=True, default='')
     # Teammates copied on the customer's emails (confirmation and status updates); no fixed limit
     additional_emails = models.JSONField(default=list, blank=True)
     # The product's brochure/offer the customer opened ("brochure", "offer"): attached to their confirmation email
@@ -508,6 +523,9 @@ class Rental(models.Model):
     email = models.EmailField(max_length=200, blank=False, null=True)
     phone = models.CharField(max_length=100, blank=False, null=True)
     quantity = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(9999)])
+    # Customer's GSTIN for the GST invoice: required on new requests (serializer), blank on older ones;
+    # upper case, checked by util.gstin. On the quotation PDF and emails
+    gst_number = models.CharField(max_length=15, blank=True, default='')
     # Teammates copied on the customer's emails (confirmation and status updates); no fixed limit
     additional_emails = models.JSONField(default=list, blank=True)
     # The product's brochure/offer the customer opened ("brochure", "offer"): attached to their confirmation email

@@ -27,9 +27,28 @@ class EnquiryTeamEmailTests(LocationTestBase):
         data = {
             "product": self.p_chennai.id, "message": "Need a price", "full_name": "Buyer",
             "email": "Buyer@Example.com", "phone": "+911234567890", "company_name": "Acme",
+            "gst_number": "29ABCDE1234F1ZW",
         }
         data.update(extra)
         return self.client.post("/api/quotes/", data, format="json")
+
+    def test_new_request_needs_a_gstin(self):
+        r = self._quote(gst_number="")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("gst_number", r.data)
+        self.assertEqual(Quote.objects.count(), 0)
+
+    def test_gstin_with_a_typo_is_rejected(self):
+        r = self._quote(gst_number="29ABCDE1234F1ZX")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("typo", str(r.data["gst_number"]))
+
+    def test_gstin_is_cleaned_up_and_shown_in_the_emails(self):
+        r = self._quote(gst_number=" 29abcde 1234-f1zw ")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Quote.objects.get().gst_number, "29ABCDE1234F1ZW")
+        bodies = [m.body + "".join(content for content, _ in getattr(m, "alternatives", [])) for m in mail.outbox]
+        self.assertTrue(any("29ABCDE1234F1ZW" in body for body in bodies))
 
     def _customer_mails(self, prefix):
         return [m for m in mail.outbox if m.subject.startswith(prefix)]
@@ -104,6 +123,7 @@ class EnquiryTeamEmailTests(LocationTestBase):
             "end_date": (start + timedelta(days=10)).isoformat(), "notes": "Company Name: Acme",
             "full_name": "Buyer", "email": "buyer@example.com", "phone": "+911234567890",
             "address": "Chennai", "additional_emails": ["ops@example.com", "lead@example.com"],
+            "gst_number": "29ABCDE1234F1ZW",
         }, format="json")
         self.assertEqual(r.status_code, 201, r.data)
         confirmation = self._customer_mails("Confirmation: Your Rental Request")

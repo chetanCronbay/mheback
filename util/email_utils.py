@@ -140,6 +140,7 @@ class EmailService:
                 'Submitted_On': instance.created_at.strftime("%d %b, %Y %I:%M %p"),
                 'Status': instance.status.capitalize(),
                 'Company_Name': 'N/A',
+                'GSTIN': getattr(instance, 'gst_number', '') or 'N/A',
                 'Company_Address': 'N/A',
                 'Message': 'N/A',
                 'Notes': 'N/A',

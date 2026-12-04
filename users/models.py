@@ -26,6 +26,9 @@ def user_profile_directory_path(instance, filename):
     # file will be uploaded to MEDIA_ROOT/user_<id>/<filename>
     return f'user_profile{instance.id}/{filename}'
 
+def vendor_og_image_path(instance, filename):
+    return f'vendor_og/{instance.id}/{filename}'
+
 def review_image_path(instance, filename):
     # file will be uploaded to MEDIA_ROOT/review_<review_id>/<filename>
     return f'review_{instance.review.id}/{filename}'
@@ -182,7 +185,18 @@ class Vendor(models.Model):
     brand = models.TextField(blank=True, null=True)
     pcode = models.TextField(blank=True, null=True)
     gst_no = models.TextField(blank=True, null=True)
-    
+    # Brand-store page SEO. Admin-only: vendors can't change them.
+    # meta_* = Google; og_* = link previews. Empty og_* falls back to meta_*, then to text built
+    # from the brand and company name.
+    meta_title = models.CharField(max_length=255, blank=True, default='')
+    meta_description = models.TextField(blank=True, default='')
+    og_title = models.CharField(max_length=255, blank=True, default='')
+    og_description = models.TextField(blank=True, default='')
+    og_image = OptimizedImageField(
+        upload_to=vendor_og_image_path, blank=True, null=True,
+        help_text="Link-preview image for the brand store page, ideally 1200x630",
+    )
+
 
 
 class ContactForm(models.Model):

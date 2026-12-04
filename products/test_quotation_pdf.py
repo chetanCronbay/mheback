@@ -55,7 +55,7 @@ class QuotationPdfTests(LocationTestBase):
         data = {
             "product": (product or self.p_chennai).id, "message": "Need a price", "full_name": "Rakesh",
             "company_name": "Acme Material Handling LLP", "email": "buyer@example.com", "phone": "+91 73059 50939",
-            "address": "Plot No A-61, MIDC, Pimpri, Pune 411018", "quantity": 2,
+            "address": "Plot No A-61, MIDC, Pimpri, Pune 411018", "quantity": 2, "gst_number": "29ABCDE1234F1ZW",
         }
         data.update(extra)
         r = self.client.post("/api/quotes/", data, format="json")
@@ -67,7 +67,7 @@ class QuotationPdfTests(LocationTestBase):
         data = {
             "product": self.p_chennai.id, "start_date": start.isoformat(), "end_date": (start + timedelta(days=15)).isoformat(),
             "notes": "Company Name: Acme", "full_name": "Rakesh", "email": "buyer@example.com",
-            "phone": "+911234567890", "address": "Chennai", "quantity": 3,
+            "phone": "+911234567890", "address": "Chennai", "quantity": 3, "gst_number": "29ABCDE1234F1ZW",
         }
         data.update(extra)
         r = self.client.post("/api/rentals/", data, format="json")
@@ -127,7 +127,8 @@ class QuotationPdfTests(LocationTestBase):
         self._quote(product=self.p_both)
         pdf = self._pdf(self._mail("Confirmation: Your Quote Request"))
         self.assertIn(b"Quantity", pdf)
-        for text in (b"Price", b"Sub-Total", b"GST", b"Total :"):
+        # The GST tax line (not the customer's "GSTIN:", which is always shown)
+        for text in (b"Price", b"Sub-Total", b"GST (18%)", b"Total :"):
             self.assertNotIn(text, pdf, text)
 
     def test_rental_pdf(self):

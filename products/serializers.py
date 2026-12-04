@@ -12,7 +12,8 @@ from rest_framework import serializers
 
 from products.filters import CustomDateRangeFilter, CustomPeriodFilter
 from products.locations import with_main_cities
-from users.models import Vendor
+from util.gstin import gstin_error, normalize_gstin
+from users.models import Role, Vendor
 from .models import (
     Category, Subcategory, Product, ProductImage,
     Cart, Wishlist, Quote, Rental, DocumentDownload,
@@ -75,11 +76,28 @@ def clean_additional_emails(value, exclude=None):
 
 
 class AdditionalEmailsMixin:
-    """`additional_emails` on quote/rental serializers: validated, without the customer's own email."""
+    """`additional_emails` (validated, without the customer's own email) and `gst_number`
+    on quote/rental serializers. A new request must have a GSTIN; requests made before
+    it was required (and status updates on them) don't need one."""
 
     def validate_additional_emails(self, value):
         primary = getattr(self, 'initial_data', {}).get('email') or getattr(self.instance, 'email', None)
         return clean_additional_emails(value, exclude=primary)
+
+    def validate(self, attrs):
+        if self.instance is None and not attrs.get('gst_number'):
+            raise serializers.ValidationError({'gst_number': 'Enter your GSTIN.'})
+        return super().validate(attrs)
+
+    def validate_gst_number(self, value):
+        """GSTIN: stored upper case without spaces; format and check character verified."""
+        gstin = normalize_gstin(value)
+        if not gstin:
+            return ''
+        problem = gstin_error(gstin)
+        if problem:
+            raise serializers.ValidationError(problem)
+        return gstin
 
     def validate_viewed_documents(self, value):
         """The product's brochure/offer the customer opened, as reported by the website."""
@@ -423,6 +441,26 @@ class ProductSerializer(serializers.ModelSerializer):
         model = Product
         fields = '__all__'  # or add 'average_rating' if you use explicit fields
 
+    # Send remove_og_image=true (and no og_image file) to clear the share image.
+    remove_og_image = serializers.BooleanField(write_only=True, required=False, default=False)
+
+    # Only an admin may set these. A vendor's values are dropped, so vendors can't approve their own
+    # products or write the page's SEO / share-preview text (empty = the product page builds it).
+    ADMIN_ONLY_FIELDS = (
+        'status', 'rejection_reason', 'meta_title', 'meta_description',
+        'og_title', 'og_description', 'og_image', 'remove_og_image',
+    )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        is_admin = bool(user and user.is_authenticated and getattr(user, 'role_id', None) == Role.ADMIN)
+        if request is not None and not is_admin:
+            for field in self.ADMIN_ONLY_FIELDS:
+                attrs.pop(field, None)
+        return attrs
+
     def validate_location_ids(self, value):
         try:
             ids = {int(v) for v in value if str(v).strip()}
@@ -435,6 +473,7 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         locations = validated_data.pop('location_ids', None)
+        validated_data.pop('remove_og_image', None)
         instance = super().create(validated_data)
         if locations is not None:
             instance.locations.set(locations)
@@ -442,6 +481,10 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         locations = validated_data.pop('location_ids', None)
+        if validated_data.pop('remove_og_image', False) and not validated_data.get('og_image'):
+            if instance.og_image:
+                instance.og_image.delete(save=False)
+            validated_data['og_image'] = None
         instance = super().update(instance, validated_data)
         if locations is not None:
             instance.locations.set(locations)
@@ -481,7 +524,11 @@ class ProductSerializer(serializers.ModelSerializer):
         if instance.offer and hasattr(instance.offer, 'storage'):
             if not instance.offer.storage.exists(instance.offer.name):
                 data['offer'] = None
-                
+
+        # Share-preview image: absolute https URL (crawlers need one)
+        if data.get('og_image'):
+            data['og_image'] = force_https(data['og_image'])
+
         return data
 
 class DocumentDownloadSerializer(serializers.ModelSerializer):
@@ -564,6 +611,9 @@ class VendorDetailsSerializer(serializers.ModelSerializer):
         ]
 
 class QuoteSerializer(AdditionalEmailsMixin, serializers.ModelSerializer):
+    # Longer than the stored 15 characters so a GSTIN pasted with spaces or dashes reaches
+    # validate_gst_number, which cleans it up and checks it
+    gst_number = serializers.CharField(max_length=40, required=False, allow_blank=True)
     product_details = ProductSerializer(source='product', read_only=True)
     user_name = serializers.CharField(source='user.username', read_only=True)
     # ADDED: This field will now contain all the detailed vendor information
@@ -594,6 +644,9 @@ class QuoteSerializer(AdditionalEmailsMixin, serializers.ModelSerializer):
         return value
 
 class RentalSerializer(AdditionalEmailsMixin, serializers.ModelSerializer):
+    # Longer than the stored 15 characters so a GSTIN pasted with spaces or dashes reaches
+    # validate_gst_number, which cleans it up and checks it
+    gst_number = serializers.CharField(max_length=40, required=False, allow_blank=True)
     product_details = ProductSerializer(source='product', read_only=True)
     user_name = serializers.CharField(source='user.username', read_only=True)
     # ADDED: This field will now contain all the detailed vendor information
@@ -617,6 +670,7 @@ class RentalSerializer(AdditionalEmailsMixin, serializers.ModelSerializer):
         return {}
 
     def validate(self, attrs):
+        attrs = super().validate(attrs)  # GSTIN required on new requests (AdditionalEmailsMixin)
         if attrs['start_date'] >= attrs['end_date']:
             raise serializers.ValidationError("End date must be after start date")
         return attrs
