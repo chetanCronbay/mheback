@@ -59,7 +59,8 @@
                             <tr><th>Product Name</th><td><strong>{{ full_details.Product }}</strong></td></tr>
                             <tr><th>Product Link</th><td><a href="{{ product_url }}" style="color: #007bff;">{{ product_url }}</a></td></tr>
                             <tr><th>Vendor Company</th><td>{{ full_details.Vendor_Company }}</td></tr>
-                            <tr><th>Location (Address)</th><td>{{ full_details.Company_Address }}</td></tr>
+                            <tr><th>Billing Address</th><td>{{ full_details.Company_Address|linebreaksbr }}</td></tr>
+                            <tr><th>Shipping Address</th><td>{{ full_details.Shipping_Address|default:"Same as billing address"|linebreaksbr }}</td></tr>
                             <tr><th>Request Date</th><td>{{ full_details.Submitted_On }}</td></tr>
                             </table>
 

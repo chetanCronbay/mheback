@@ -268,10 +268,13 @@ def _customer(enquiry) -> dict:
         requirements = ""
     company = (getattr(enquiry, "company_name", None) or details.get("Company_Name") or "").strip()
     address = (enquiry.address or details.get("Company_Address") or "").strip()
+    shipping = (details.get("Shipping_Address") or "").strip()
     return {
         "company": "" if company == "N/A" else company,
         "name": (enquiry.full_name or "").strip(),
         "address": "" if address.startswith("N/A") else address,
+        # Empty = delivered to the billing address
+        "shipping_address": "" if shipping in ("N/A", "Same as billing address") else shipping,
         "phone": (enquiry.phone or "").strip(),
         "gstin": (getattr(enquiry, "gst_number", "") or "").strip(),
         "requirements": requirements.strip(),
@@ -499,11 +502,13 @@ def build_quotation_pdf(enquiry) -> bytes:
                     ("VALIGN", (0, 0), (-1, -1), "BOTTOM")),
               Spacer(1, GAP)]
 
-    # Billing | Shipping address (the request has one address, used for both)
+    # Billing | Shipping address (the shipping one is the billing address unless the customer gave another)
     half = (width - GAP) / 2
-    address = _address_block(customer)
-    story += [_bare(Table([[_panel("Billing Address", [address], half), "",
-                            _panel("Shipping Address", [address], half)]], colWidths=[half, GAP, half]),
+    billing = _address_block(customer)
+    shipping = (_address_block({**customer, "address": customer["shipping_address"]})
+                if customer.get("shipping_address") else billing)
+    story += [_bare(Table([[_panel("Billing Address", [billing], half), "",
+                            _panel("Shipping Address", [shipping], half)]], colWidths=[half, GAP, half]),
                     ("VALIGN", (0, 0), (-1, -1), "TOP")),
               Spacer(1, GAP)]
 

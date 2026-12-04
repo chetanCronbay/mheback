@@ -33,7 +33,7 @@
                 <p>The equipment is reserved for your dates. The vendor will contact you at **{{ full_details.Phone }}** to finalize payment and delivery logistics.</p>
                 <table class="details-table">
                     <tr><th>Rental Dates</th><td>{{ full_details.Start_Date }} to {{ full_details.End_Date }}</td></tr>
-                    <tr><th>Delivery To</th><td>{{ full_details.Address }}</td></tr>
+                    <tr><th>Delivery To</th><td>{% if full_details.Shipping_Address and full_details.Shipping_Address != 'Same as billing address' %}{{ full_details.Shipping_Address|linebreaksbr }}{% else %}{{ full_details.Address|linebreaksbr }}{% endif %}</td></tr>
                     <tr><th>Current Status</th><td><strong>{{ full_details.Status }}</strong></td></tr>
                 </table>
             </div>

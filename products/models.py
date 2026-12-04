@@ -466,8 +466,10 @@ class Quote(models.Model):
     company_name = models.CharField(max_length=200, blank=True, null=True)
     email = models.EmailField(max_length=200, blank=False, null=True)
     phone = models.CharField(max_length=100, blank=False, null=True)
-    # Billing/shipping address on the quotation PDF (older quotes have it only inside `message`)
+    # Billing address on the quotation PDF (older quotes have it only inside `message`)
     address = models.CharField(max_length=500, blank=True, null=True)
+    # Delivery address; empty = the same as the billing address (also on requests made before it was asked)
+    shipping_address = models.CharField(max_length=500, blank=True, default='')
     quantity = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(9999)])
     # Customer's GSTIN for the GST invoice: required on new requests (serializer), blank on older ones;
     # upper case, checked by util.gstin. On the quotation PDF and emails
@@ -519,7 +521,10 @@ class Rental(models.Model):
     source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default='website')
     notes = models.TextField(blank=True, null=True)
     full_name = models.CharField(max_length=100, blank=False, null=True)
+    # Billing address on the rental quotation PDF
     address = models.CharField(max_length=500, blank=True, null=True)
+    # Site / delivery address; empty = the same as the billing address (also on requests made before it was asked)
+    shipping_address = models.CharField(max_length=500, blank=True, default='')
     email = models.EmailField(max_length=200, blank=False, null=True)
     phone = models.CharField(max_length=100, blank=False, null=True)
     quantity = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(9999)])

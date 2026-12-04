@@ -141,7 +141,8 @@ class EmailService:
                 'Status': instance.status.capitalize(),
                 'Company_Name': 'N/A',
                 'GSTIN': getattr(instance, 'gst_number', '') or 'N/A',
-                'Company_Address': 'N/A',
+                'Company_Address': 'N/A',  # the billing address
+                'Shipping_Address': 'N/A',
                 'Message': 'N/A',
                 'Notes': 'N/A',
             }
@@ -172,7 +173,19 @@ class EmailService:
                     # If parsing fails, use the raw message but address is N/A
                     company_address = 'N/A (See Message)'
 
-            context['full_details']['Company_Address'] = company_address or 'N/A'
+            # The quote form also sends a "Shipping Address: <address>" line when it differs from the billing
+            # one; it's taken out of the message (the stored field wins; the line covers older backends)
+            shipping_match = re.search(r'^[ \t]*Shipping Address:[ \t]*(.*)$', cleaned_message, flags=re.MULTILINE)
+            shipping_from_message = ''
+            if shipping_match:
+                shipping_from_message = shipping_match.group(1).strip()
+                cleaned_message = (cleaned_message[:shipping_match.start()] + cleaned_message[shipping_match.end():]).strip()
+                cleaned_message = re.sub(r'\n{3,}', '\n\n', cleaned_message)
+
+            # Billing address: the stored field (it keeps line breaks), else the one in the message
+            context['full_details']['Company_Address'] = (instance.address or '').strip() or company_address or 'N/A'
+            context['full_details']['Shipping_Address'] = EmailService._shipping_address(
+                instance, shipping_from_message)
             
             # Strip the generic lead marker for the email body
             if is_generic:
@@ -233,8 +246,15 @@ class EmailService:
             
             # For consistent display, rename Address to Company_Address for table use
             context['full_details']['Company_Address'] = instance.address or 'N/A'
+            context['full_details']['Shipping_Address'] = EmailService._shipping_address(instance)
             
         return context
+
+    @staticmethod
+    def _shipping_address(enquiry, fallback: str = '') -> str:
+        """Where a quote/rental is delivered: its shipping address, else the same as the billing address."""
+        shipping = (getattr(enquiry, 'shipping_address', '') or '').strip() or (fallback or '').strip()
+        return shipping or 'Same as billing address'
 
     @staticmethod
     def _team_emails(enquiry) -> List[str]:

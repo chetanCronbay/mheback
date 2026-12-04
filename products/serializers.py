@@ -75,6 +75,13 @@ def clean_additional_emails(value, exclude=None):
     return emails
 
 
+def _same_address(a, b):
+    """True when two addresses differ only in case, spacing or commas."""
+    def key(text):
+        return re.sub(r'[\s,]+', ' ', (text or '')).strip().lower()
+    return bool(key(a)) and key(a) == key(b)
+
+
 class AdditionalEmailsMixin:
     """`additional_emails` (validated, without the customer's own email) and `gst_number`
     on quote/rental serializers. A new request must have a GSTIN; requests made before
@@ -87,6 +94,13 @@ class AdditionalEmailsMixin:
     def validate(self, attrs):
         if self.instance is None and not attrs.get('gst_number'):
             raise serializers.ValidationError({'gst_number': 'Enter your GSTIN.'})
+        if 'shipping_address' in attrs:
+            # Empty means "same as the billing address", so a copy of it is stored empty too
+            shipping = (attrs.get('shipping_address') or '').strip()
+            billing = attrs['address'] if 'address' in attrs else getattr(self.instance, 'address', None)
+            if shipping and _same_address(shipping, billing):
+                shipping = ''
+            attrs['shipping_address'] = shipping
         return super().validate(attrs)
 
     def validate_gst_number(self, value):

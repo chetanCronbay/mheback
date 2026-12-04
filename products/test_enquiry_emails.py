@@ -172,3 +172,91 @@ class EnquiryMessageCleaningTests(LocationTestBase):
         details = EmailService._build_enquiry_context(rental, "rental")["full_details"]
         self.assertEqual(details["Company_Name"], "Acme")
         self.assertEqual(details["Notes"], "Need an operator")
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class EnquiryShippingAddressTests(LocationTestBase):
+    """`address` is the billing address; `shipping_address` is where it's delivered, empty when it's the same."""
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        mail.outbox = []
+
+    def _quote(self, **extra):
+        data = {
+            "product": self.p_chennai.id, "full_name": "Buyer", "email": "buyer@example.com",
+            "phone": "+911234567890", "company_name": "Acme", "gst_number": "29ABCDE1234F1ZW",
+            "address": "12 Anna Salai, Chennai 600002",
+            "message": "Need a price\n\n---\nCompany Address: 12 Anna Salai, Chennai 600002",
+        }
+        data.update(extra)
+        return self.client.post("/api/quotes/", data, format="json")
+
+    def _rental(self, **extra):
+        start = date.today() + timedelta(days=3)
+        data = {
+            "product": self.p_both.id, "start_date": start.isoformat(),
+            "end_date": (start + timedelta(days=10)).isoformat(), "notes": "Company Name: Acme",
+            "full_name": "Buyer", "email": "buyer@example.com", "phone": "+911234567890",
+            "address": "12 Anna Salai, Chennai 600002", "gst_number": "29ABCDE1234F1ZW",
+        }
+        data.update(extra)
+        return self.client.post("/api/rentals/", data, format="json")
+
+    def _html(self):
+        return "".join(m.body + "".join(c for c, _ in getattr(m, "alternatives", [])) for m in mail.outbox)
+
+    def test_old_request_without_shipping_address_still_works(self):
+        r = self._quote()
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Quote.objects.get().shipping_address, "")
+        html = self._html()
+        self.assertIn("Billing Address", html)
+        self.assertIn("Same as billing address", html)
+
+    def test_quote_with_a_different_shipping_address(self):
+        r = self._quote(shipping_address="  Plot 7, SIPCOT, Hosur 635126 ",
+                        message="Need a price\n\n---\nCompany Address: 12 Anna Salai, Chennai 600002"
+                                "\nShipping Address: Plot 7, SIPCOT, Hosur 635126")
+        self.assertEqual(r.status_code, 201, r.data)
+        quote = Quote.objects.get()
+        self.assertEqual(quote.shipping_address, "Plot 7, SIPCOT, Hosur 635126")
+        details = EmailService._build_enquiry_context(quote, "quote")["full_details"]
+        self.assertEqual(details["Company_Address"], "12 Anna Salai, Chennai 600002")
+        self.assertEqual(details["Shipping_Address"], "Plot 7, SIPCOT, Hosur 635126")
+        self.assertEqual(details["Message"], "Need a price")  # neither address line left in it
+        self.assertIn("Plot 7, SIPCOT, Hosur 635126", self._html())
+
+    def test_shipping_address_only_in_the_message(self):
+        # Sent while the server didn't store shipping_address yet: read from the message line
+        quote = Quote(product=self.p_chennai, full_name="Buyer", email="b@x.com", phone="+911234567890",
+                      message="Hi\n\n---\nCompany Address: Chennai\nShipping Address: Hosur", created_at=timezone.now())
+        details = EmailService._build_enquiry_context(quote, "quote")["full_details"]
+        self.assertEqual(details["Company_Address"], "Chennai")
+        self.assertEqual(details["Shipping_Address"], "Hosur")
+        self.assertEqual(details["Message"], "Hi")
+
+    def test_copy_of_the_billing_address_is_stored_empty(self):
+        r = self._rental(shipping_address="12 anna salai,  Chennai 600002")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Rental.objects.get().shipping_address, "")
+
+    def test_rental_with_a_different_shipping_address(self):
+        r = self._rental(shipping_address="Site 4, Oragadam, Chennai 602105")
+        self.assertEqual(r.status_code, 201, r.data)
+        rental = Rental.objects.get()
+        details = EmailService._build_enquiry_context(rental, "rental")["full_details"]
+        self.assertEqual(details["Company_Address"], "12 Anna Salai, Chennai 600002")
+        self.assertEqual(details["Shipping_Address"], "Site 4, Oragadam, Chennai 602105")
+        self.assertIn("Site 4, Oragadam, Chennai 602105", self._html())
+
+    def test_pdf_shipping_box(self):
+        from products.quotation_pdf import _customer
+        self._rental(shipping_address="Site 4, Oragadam")
+        customer = _customer(Rental.objects.get())
+        self.assertEqual(customer["address"], "12 Anna Salai, Chennai 600002")
+        self.assertEqual(customer["shipping_address"], "Site 4, Oragadam")
+        Rental.objects.all().delete()
+        self._rental()
+        self.assertEqual(_customer(Rental.objects.get())["shipping_address"], "")  # box shows the billing address
